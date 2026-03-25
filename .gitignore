@@ -1,0 +1,43 @@
+# C/C++ build outputs
+bin_cgi/
+*.o
+*.obj
+*.a
+*.so
+*.out
+
+# Runtime logs
+logs/
+*.log
+
+# Frontend artifacts
+frontend/node_modules/
+frontend/build/
+frontend/.cache/
+frontend/.eslintcache
+frontend/npm-debug.log*
+frontend/yarn-debug.log*
+frontend/yarn-error.log*
+
+# IDE / Editor
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local workspace
+.docker-temp/
+tmp_fastdfs_src/
+txt/
+
+# Environment files
+.env
+.env.*
+!.env.example
