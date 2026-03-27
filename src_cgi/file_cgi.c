@@ -17,6 +17,7 @@
 #include "cfg.h"
 #include "deal_mysql.h"
 #include "fdfs_api.h"
+#include "redis_keys.h"
 #include "redis_op.h"
 #include "util_cgi.h"
 
@@ -278,6 +279,62 @@ static int save_uploaded_fileinfo(const char *user, const char *filename, const 
 FAIL:
     mysql_rollback(conn); mysql_autocommit(conn, 1); mysql_close(conn); return -1;
 }
+
+static void rank_redis_zrem_public(const char *share_id)
+{
+    redisContext *r = NULL;
+    redisReply *reply = NULL;
+    if (!share_id || share_id[0] == '\0') return;
+
+    r = rop_connectdb_nopwd(redis_ip, redis_port);
+    if (!r) return;
+
+    reply = redisCommand(r, "ZREM %s %s", FILE_PUBLIC_ZSET, share_id);
+    if (reply) freeReplyObject(reply);
+    rop_disconnect(r);
+}
+
+static void rank_redis_zincr_public(const char *share_id)
+{
+    redisContext *r = NULL;
+    redisReply *reply = NULL;
+    if (!share_id || share_id[0] == '\0') return;
+
+    r = rop_connectdb_nopwd(redis_ip, redis_port);
+    if (!r) return;
+
+    reply = redisCommand(r, "ZINCRBY %s 1 %s", FILE_PUBLIC_ZSET, share_id);
+    if (reply) freeReplyObject(reply);
+    rop_disconnect(r);
+}
+
+static int collect_public_share_ids_for_file(MYSQL *conn, const char *esc_user, const char *esc_md5, const char *esc_name,
+                                             char ids[][65], int max_ids)
+{
+    char sql[1024] = {0};
+    int n = 0;
+    if (!conn || !ids || max_ids <= 0) return 0;
+
+    if (sql_snprintf_safe(sql, sizeof(sql),
+                          "select share_id from share_record where owner='%s' and md5='%s' and file_name='%s' and scope='public' and status=1",
+                          esc_user, esc_md5, esc_name) != 0)
+    {
+        return 0;
+    }
+    if (mysql_query(conn, sql) != 0) return 0;
+
+    MYSQL_RES *res = mysql_store_result(conn);
+    if (!res) return 0;
+    MYSQL_ROW row = NULL;
+    while ((row = mysql_fetch_row(res)) != NULL && n < max_ids)
+    {
+        if (!row[0] || row[0][0] == '\0') continue;
+        snprintf(ids[n], 65, "%s", row[0]);
+        n++;
+    }
+    mysql_free_result(res);
+    return n;
+}
 static void handle_list(const unsigned char *body, const char *order)
 {
     cJSON *root = cJSON_Parse((const char *)body);
@@ -360,6 +417,8 @@ static void handle_delete(const unsigned char *body)
     char sql[1024] = {0}, tmp[64] = {0};
     int count = 0;
     char fileid[512] = {0};
+    char rank_share_ids[32][65];
+    int rank_share_cnt = 0;
 
     if (!root || parse_file_action(root, user, token, md5, filename) != 0)
     { if (root) cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "invalid params"); return; }
@@ -370,6 +429,7 @@ static void handle_delete(const unsigned char *body)
     mysql_query(conn, "set names utf8mb4");
     mysql_autocommit(conn, 0);
     esc(conn, user, eu, sizeof(eu)); esc(conn, md5, em, sizeof(em)); esc(conn, filename, en, sizeof(en));
+    rank_share_cnt = collect_public_share_ids_for_file(conn, eu, em, en, rank_share_ids, 32);
 
     if (sql_snprintf_safe(sql, sizeof(sql), "delete from user_file_list where user='%s' and md5='%s' and file_name='%s'", eu, em, en) != 0) goto FAIL;
     if (mysql_query(conn, sql) != 0 || mysql_affected_rows(conn) <= 0) goto FAIL;
@@ -399,6 +459,10 @@ static void handle_delete(const unsigned char *body)
     }
 
     if (mysql_commit(conn) != 0) goto FAIL;
+    for (int i = 0; i < rank_share_cnt; ++i)
+    {
+        rank_redis_zrem_public(rank_share_ids[i]);
+    }
     mysql_autocommit(conn, 1); mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_OK, "ok"); return;
 FAIL:
     mysql_rollback(conn); mysql_autocommit(conn, 1); mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "delete fail");
@@ -609,7 +673,7 @@ static void handle_chunk_merge(const unsigned char *body)
     if (merge_chunks_local(md5, chunk_count, merged_file) != 0)
     { rop_disconnect(r); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "merge local fail"); return; }
 
-    if (fdfs_upload_file(merged_file, fdfs_cli_conf, fileid) != 0)
+    if (fdfs_upload_file_lb(merged_file, fdfs_cli_conf, fileid) != 0)
     { unlink(merged_file); rop_disconnect(r); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "storage upload fail"); return; }
     unlink(merged_file);
 
@@ -679,6 +743,7 @@ static void handle_download(const unsigned char *body)
     char safe_user[USER_NAME_LEN] = {0};
     char local_file[512] = {0};
     struct stat st;
+    char share_id_for_rank[65] = {0};
 
     if (!root || parse_file_action(root, user, token, md5, filename) != 0)
     { if (root) cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "invalid params"); return; }
@@ -712,12 +777,12 @@ static void handle_download(const unsigned char *body)
     {
         if (owner[0])
         {
-            if (sql_snprintf_safe(sql, sizeof(sql), "select f.file_id,s.owner from file_info f join share_record s on f.md5=s.md5 where s.owner='%s' and s.md5='%s' and s.file_name='%s' and s.scope='public' and s.status=1 limit 1", eo, em, en) != 0)
+            if (sql_snprintf_safe(sql, sizeof(sql), "select f.file_id,s.owner,s.share_id from file_info f join share_record s on f.md5=s.md5 where s.owner='%s' and s.md5='%s' and s.file_name='%s' and s.scope='public' and s.status=1 limit 1", eo, em, en) != 0)
             { mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "sql too long"); return; }
         }
         else
         {
-            if (sql_snprintf_safe(sql, sizeof(sql), "select f.file_id,s.owner from file_info f join share_record s on f.md5=s.md5 where s.md5='%s' and s.file_name='%s' and s.scope='public' and s.status=1 limit 1", em, en) != 0)
+            if (sql_snprintf_safe(sql, sizeof(sql), "select f.file_id,s.owner,s.share_id from file_info f join share_record s on f.md5=s.md5 where s.md5='%s' and s.file_name='%s' and s.scope='public' and s.status=1 limit 1", em, en) != 0)
             { mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "sql too long"); return; }
         }
         if (mysql_query(conn, sql) == 0)
@@ -726,7 +791,13 @@ static void handle_download(const unsigned char *body)
             if (res)
             {
                 MYSQL_ROW row = mysql_fetch_row(res);
-                if (row && row[0]) { snprintf(file_id, sizeof(file_id), "%s", row[0]); accessible = 1; if (row[1]) snprintf(owner, sizeof(owner), "%s", row[1]); }
+                if (row && row[0])
+                {
+                    snprintf(file_id, sizeof(file_id), "%s", row[0]);
+                    accessible = 1;
+                    if (row[1]) snprintf(owner, sizeof(owner), "%s", row[1]);
+                    if (row[2]) snprintf(share_id_for_rank, sizeof(share_id_for_rank), "%s", row[2]);
+                }
                 mysql_free_result(res);
             }
         }
@@ -761,12 +832,19 @@ static void handle_download(const unsigned char *body)
     if (owner[0])
     {
         esc(conn, owner, eo, sizeof(eo));
+        if (share_id_for_rank[0] == '\0')
+        {
+            if (sql_snprintf_safe(sql, sizeof(sql), "select share_id from share_record where owner='%s' and md5='%s' and file_name='%s' and scope='public' and status=1 limit 1", eo, em, en) != 0)
+            { mysql_close(conn); cJSON_Delete(root); return; }
+            process_result_one(conn, sql, share_id_for_rank);
+        }
         if (sql_snprintf_safe(sql, sizeof(sql), "update user_file_list set pv=pv+1 where user='%s' and md5='%s' and file_name='%s'", eo, em, en) != 0)
         { mysql_close(conn); cJSON_Delete(root); return; }
         mysql_query(conn, sql);
         if (sql_snprintf_safe(sql, sizeof(sql), "update share_record set pv=pv+1 where owner='%s' and md5='%s' and file_name='%s' and scope='public' and status=1", eo, em, en) != 0)
         { mysql_close(conn); cJSON_Delete(root); return; }
         mysql_query(conn, sql);
+        if (share_id_for_rank[0] != '\0') rank_redis_zincr_public(share_id_for_rank);
     }
 
     mysql_close(conn);

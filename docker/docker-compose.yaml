@@ -22,6 +22,7 @@ services:
     build:
       context: ..
       dockerfile: docker/nginx_fastdfs/dockerfile
+    image: cloudarchive_fastdfs:latest
     container_name: tc_fcgi_nginx_fastdfs
     networks:
       my_net:
@@ -38,6 +39,47 @@ services:
       timeout: 5s
       retries: 10
       start_period: 60s
+  storage_g2:
+    image: cloudarchive_fastdfs:latest
+    container_name: tc_fcgi_storage_g2
+    networks:
+      my_net:
+        ipv4_address: 172.30.0.5
+    restart: unless-stopped
+    volumes:
+      - fastdfs_data_g2:/fastdfs_data_and_log
+      - ./nginx_fastdfs/storage_group2.conf:/etc/fdfs/storage.conf
+    command: ["/app/start_storage.sh"]
+    depends_on:
+      nginx_fastdfs:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "lsof", "-i", ":23000"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+
+  storage_g3:
+    image: cloudarchive_fastdfs:latest
+    container_name: tc_fcgi_storage_g3
+    networks:
+      my_net:
+        ipv4_address: 172.30.0.6
+    restart: unless-stopped
+    volumes:
+      - fastdfs_data_g3:/fastdfs_data_and_log
+      - ./nginx_fastdfs/storage_group3.conf:/etc/fdfs/storage.conf
+    command: ["/app/start_storage.sh"]
+    depends_on:
+      nginx_fastdfs:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "lsof", "-i", ":23000"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
 
   fastcgi_app:
     build:
@@ -74,4 +116,6 @@ networks:
 
 volumes:
   fastdfs_data:
+  fastdfs_data_g2:
+  fastdfs_data_g3:
   mysql_data:

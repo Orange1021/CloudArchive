@@ -23,13 +23,19 @@ It provides a single HTTPS API surface and a web client for file management, sha
 
 ## Services and Ports
 
-`docker/docker-compose.yaml` starts 3 services:
+`docker/docker-compose.yaml` starts 5 services:
 
 1. `tc_fcgi_nginx_fastdfs`
 - Ports: `80`, `443`
 - Responsibility: web UI, HTTPS, API proxy, FastDFS file access
 
-2. `tc_fcgi_app`
+2. `tc_fcgi_storage_g2`
+- Responsibility: FastDFS storage node (`group2`)
+
+3. `tc_fcgi_storage_g3`
+- Responsibility: FastDFS storage node (`group3`)
+
+4. `tc_fcgi_app`
 - Ports: `10000-10013`
 - Responsibility: FastCGI business services
   - `10000`: auth
@@ -37,7 +43,7 @@ It provides a single HTTPS API surface and a web client for file management, sha
   - `10002`: share
   - `10012`: ai
 
-3. `tc_fcgi_mysql`
+5. `tc_fcgi_mysql`
 - Port mapping: `3307 -> 3306`
 - Responsibility: MySQL
 
@@ -162,6 +168,14 @@ curl -k https://localhost/api/share?cmd=list_public
 ```
 
 If response is `HTTP 200` and valid JSON, gateway and backend routing are healthy.
+
+## LB Smoke Test
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/lb_smoke.ps1 -Count 9
+```
+
+The script will print each uploaded file's `file_id` and the final distribution by `group1/group2/group3`.
 
 ## Notes
 

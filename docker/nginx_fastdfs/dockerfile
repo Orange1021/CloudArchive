@@ -86,11 +86,12 @@ COPY --from=frontend-builder /app/build/ /app/front/
 # 复制 nginx 配置和启动脚本
 COPY docker/nginx_fastdfs/nginx.conf /usr/local/nginx/conf/nginx.conf
 COPY docker/nginx_fastdfs/start.sh /app/start.sh
+COPY docker/nginx_fastdfs/start_storage.sh /app/start_storage.sh
 COPY docker/nginx_fastdfs/tracker.conf /etc/fdfs/tracker.conf
 COPY docker/nginx_fastdfs/storage.conf /etc/fdfs/storage.conf
 COPY docker/nginx_fastdfs/client.conf /etc/fdfs/client.conf
 COPY docker/nginx_fastdfs/mod_fastdfs.conf /etc/fdfs/mod_fastdfs.conf
-RUN chmod +x /app/start.sh
+RUN chmod +x /app/start.sh /app/start_storage.sh
 
 EXPOSE 80 443 22122 23000
 
