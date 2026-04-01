@@ -232,7 +232,7 @@ static int check_login(const char *user, const char *pwd_md5)
     mysql_free_result(res);
 
 END:
-    mysql_close(conn);
+    msql_close(conn);
     return ret;
 }
 
@@ -365,7 +365,7 @@ static void handle_register(const unsigned char *body)
         sql_escape(conn, phone, esc_phone, sizeof(esc_phone)) != 0 ||
         sql_escape(conn, email, esc_email, sizeof(esc_email)) != 0)
     {
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         write_code_msg(HTTP_RESP_FAIL, "param too long");
         return;
@@ -375,14 +375,14 @@ static void handle_register(const unsigned char *body)
 
     if (sql_snprintf_safe(sql_cmd, sizeof(sql_cmd), "select id from user_info where user_name='%s' limit 1", esc_user) != 0)
     {
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         write_code_msg(HTTP_RESP_FAIL, "sql too long");
         return;
     }
     if (process_result_one(conn, sql_cmd, NULL) == 2)
     {
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         write_code_msg(HTTP_RESP_USER_EXIST, "user exists");
         return;
@@ -390,14 +390,14 @@ static void handle_register(const unsigned char *body)
 
     if (sql_snprintf_safe(sql_cmd, sizeof(sql_cmd), "select id from user_info where nick_name='%s' limit 1", esc_nick) != 0)
     {
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         write_code_msg(HTTP_RESP_FAIL, "sql too long");
         return;
     }
     if (process_result_one(conn, sql_cmd, NULL) == 2)
     {
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         write_code_msg(HTTP_RESP_NICK_EXIST, "nick exists");
         return;
@@ -420,7 +420,7 @@ static void handle_register(const unsigned char *body)
                           "values ('%s','%s','%s','%s','%s','%s','%s')",
                           esc_user, esc_nick, salted_hash, salt, esc_phone, esc_email, time_buf) != 0)
     {
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         write_code_msg(HTTP_RESP_FAIL, "sql too long");
         return;
@@ -428,13 +428,13 @@ static void handle_register(const unsigned char *body)
 
     if (mysql_query(conn, sql_cmd) != 0)
     {
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         write_code_msg(HTTP_RESP_FAIL, "register fail");
         return;
     }
 
-    mysql_close(conn);
+    msql_close(conn);
     cJSON_Delete(root);
     write_code_msg(HTTP_RESP_OK, "ok");
 }

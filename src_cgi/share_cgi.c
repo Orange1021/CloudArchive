@@ -353,7 +353,7 @@ static void handle_create(const unsigned char *body)
     if (sql_snprintf_safe(sql, sizeof(sql), "select id from share_record where owner='%s' and md5='%s' and file_name='%s' and scope='%s' and status=1 limit 1", eu, em, en, es) != 0) goto FAIL;
     if (process_result_one(conn, sql, tmp) == 0)
     {
-        mysql_commit(conn); mysql_autocommit(conn, 1); mysql_close(conn); cJSON_Delete(root);
+        mysql_commit(conn); mysql_autocommit(conn, 1); msql_close(conn); cJSON_Delete(root);
         write_code(HTTP_RESP_DEALFILE_EXIST, "share already exists"); return;
     }
 
@@ -383,7 +383,7 @@ static void handle_create(const unsigned char *body)
         rank_redis_zadd_public(share_id, 0);
     }
 
-    mysql_autocommit(conn, 1); mysql_close(conn); cJSON_Delete(root);
+    mysql_autocommit(conn, 1); msql_close(conn); cJSON_Delete(root);
 
     cJSON *resp = cJSON_CreateObject();
     cJSON_AddNumberToObject(resp, "code", HTTP_RESP_OK);
@@ -393,7 +393,7 @@ static void handle_create(const unsigned char *body)
     write_json(resp); cJSON_Delete(resp);
     return;
 FAIL:
-    mysql_rollback(conn); mysql_autocommit(conn, 1); mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "share create fail");
+    mysql_rollback(conn); mysql_autocommit(conn, 1); msql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "share create fail");
 }
 static void handle_cancel(const unsigned char *body)
 {
@@ -443,9 +443,9 @@ static void handle_cancel(const unsigned char *body)
     {
         rank_redis_remove_public_by_file(conn, eu, em, en);
     }
-    mysql_autocommit(conn, 1); mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_OK, "ok"); return;
+    mysql_autocommit(conn, 1); msql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_OK, "ok"); return;
 FAIL:
-    mysql_rollback(conn); mysql_autocommit(conn, 1); mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "cancel fail");
+    mysql_rollback(conn); mysql_autocommit(conn, 1); msql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "cancel fail");
 }
 
 static void handle_list_public(int ranking, const unsigned char *body)
@@ -552,7 +552,7 @@ static void handle_list_public(int ranking, const unsigned char *body)
                 cJSON_AddItemToObject(resp, "files", arr);
                 write_json(resp);
                 cJSON_Delete(resp);
-                mysql_close(conn);
+                msql_close(conn);
                 if (root) cJSON_Delete(root);
                 return;
             }
@@ -565,12 +565,12 @@ static void handle_list_public(int ranking, const unsigned char *body)
                           "where s.scope='public' and s.status=1 order by %s limit %d,%d",
                           order, start, count) != 0)
     {
-        mysql_close(conn); if (root) cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "sql too long"); return;
+        msql_close(conn); if (root) cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "sql too long"); return;
     }
 
-    if (mysql_query(conn, sql) != 0) { mysql_close(conn); if (root) cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "query fail"); return; }
+    if (mysql_query(conn, sql) != 0) { msql_close(conn); if (root) cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "query fail"); return; }
     MYSQL_RES *res = mysql_store_result(conn);
-    if (!res) { mysql_close(conn); if (root) cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "query fail"); return; }
+    if (!res) { msql_close(conn); if (root) cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "query fail"); return; }
 
     cJSON *resp = cJSON_CreateObject();
     cJSON *arr = cJSON_CreateArray();
@@ -598,7 +598,7 @@ static void handle_list_public(int ranking, const unsigned char *body)
     write_json(resp);
     cJSON_Delete(resp);
 
-    mysql_free_result(res); mysql_close(conn); if (root) cJSON_Delete(root);
+    mysql_free_result(res); msql_close(conn); if (root) cJSON_Delete(root);
 }
 
 static void handle_save(const unsigned char *body)
@@ -638,14 +638,14 @@ static void handle_save(const unsigned char *body)
     int rc = attach_file_to_user(conn, eu, em, en);
     if (rc == 1)
     {
-        mysql_commit(conn); mysql_autocommit(conn, 1); mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FILE_EXIST, "file exists"); return;
+        mysql_commit(conn); mysql_autocommit(conn, 1); msql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FILE_EXIST, "file exists"); return;
     }
     if (rc != 0) goto FAIL;
 
     if (mysql_commit(conn) != 0) goto FAIL;
-    mysql_autocommit(conn, 1); mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_OK, "ok"); return;
+    mysql_autocommit(conn, 1); msql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_OK, "ok"); return;
 FAIL:
-    mysql_rollback(conn); mysql_autocommit(conn, 1); mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "save fail");
+    mysql_rollback(conn); mysql_autocommit(conn, 1); msql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "save fail");
 }
 
 static void handle_resolve(const unsigned char *body)
@@ -678,7 +678,7 @@ static void handle_resolve(const unsigned char *body)
                               "where s.share_id='%s' and s.status=1 and ((s.scope='public') or (s.scope='link' and s.share_code='%s')) limit 1",
                               esid, ecode) != 0)
         {
-            mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "sql too long"); return;
+            msql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "sql too long"); return;
         }
     }
     else
@@ -689,18 +689,18 @@ static void handle_resolve(const unsigned char *body)
                               "where s.share_id='%s' and s.status=1 and s.scope='public' limit 1",
                               esid) != 0)
         {
-            mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "sql too long"); return;
+            msql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "sql too long"); return;
         }
     }
 
-    if (mysql_query(conn, sql) != 0) { mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "resolve fail"); return; }
+    if (mysql_query(conn, sql) != 0) { msql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "resolve fail"); return; }
     MYSQL_RES *res = mysql_store_result(conn);
-    if (!res) { mysql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "resolve fail"); return; }
+    if (!res) { msql_close(conn); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "resolve fail"); return; }
     MYSQL_ROW row = mysql_fetch_row(res);
     if (!row)
     {
         mysql_free_result(res);
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         write_code(HTTP_RESP_FAIL, "share not found");
         return;
@@ -720,7 +720,7 @@ static void handle_resolve(const unsigned char *body)
     cJSON_Delete(resp);
 
     mysql_free_result(res);
-    mysql_close(conn);
+    msql_close(conn);
     cJSON_Delete(root);
 }
 

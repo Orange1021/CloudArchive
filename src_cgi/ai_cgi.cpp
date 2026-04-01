@@ -309,7 +309,7 @@ static int get_user_apikey_from_db(const char *username, char *out_key, int max_
     mysql_query(conn, "set names utf8mb4");
 
     if (!username || strlen(username) == 0 || strlen(username) >= USER_NAME_LEN) {
-        mysql_close(conn);
+        msql_close(conn);
         return -1;
     }
 
@@ -318,13 +318,13 @@ static int get_user_apikey_from_db(const char *username, char *out_key, int max_
 
     char sql[512] = {0};
     if (sql_snprintf_safe(sql, sizeof(sql), "SELECT api_key FROM user_info WHERE user_name='%s'", escaped_user) != 0) {
-        mysql_close(conn);
+        msql_close(conn);
         return -1;
     }
 
     char tmp[256] = {0};
     int ret = process_result_one(conn, sql, tmp);
-    mysql_close(conn);
+    msql_close(conn);
 
     if (ret == 0 && strlen(tmp) > 0) {
         strncpy(out_key, tmp, max_len - 1);
@@ -452,7 +452,7 @@ static int handle_set_apikey(char *post_data)
     if (!user_item->valuestring || strlen(user_item->valuestring) == 0 ||
         strlen(user_item->valuestring) >= USER_NAME_LEN) {
         printf("{\"code\":1,\"msg\":\"invalid user\"}\n");
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         return -1;
     }
@@ -467,7 +467,7 @@ static int handle_set_apikey(char *post_data)
     if (sql_snprintf_safe(sql, sizeof(sql), "UPDATE user_info SET api_key='%s' WHERE user_name='%s'",
                           escaped_key, escaped_user) != 0) {
         printf("{\"code\":1,\"msg\":\"sql too long\"}\n");
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         return -1;
     }
@@ -475,12 +475,12 @@ static int handle_set_apikey(char *post_data)
     if (mysql_query(conn, sql) != 0) {
         LOG(AI_LOG_MODULE, AI_LOG_PROC, "set_apikey failed: %s\n", mysql_error(conn));
         printf("{\"code\":1,\"msg\":\"update failed\"}\n");
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         return -1;
     }
 
-    mysql_close(conn);
+    msql_close(conn);
     printf("{\"code\":0,\"msg\":\"ok\"}\n");
     cJSON_Delete(root);
     return 0;
@@ -790,7 +790,7 @@ static int handle_describe(char *post_data)
 
 END:
     if (vector) free(vector);
-    if (conn) mysql_close(conn);
+    if (conn) msql_close(conn);
     if (root) cJSON_Delete(root);
     return ret;
 }
@@ -1008,7 +1008,7 @@ static int handle_search(char *post_data)
 
 END:
     if (query_vec) free(query_vec);
-    if (conn) mysql_close(conn);
+    if (conn) msql_close(conn);
     if (root) cJSON_Delete(root);
     return ret;
 }
@@ -1062,7 +1062,7 @@ static int handle_rebuild(char *post_data)
     char sql_cmd[512] = {0};
     if (sql_snprintf_safe(sql_cmd, sizeof(sql_cmd), "SELECT id, md5, embedding FROM file_ai_desc WHERE status=1 AND embedding IS NOT NULL ORDER BY id") != 0) {
         printf("{\"code\":1,\"msg\":\"sql too long\"}\n");
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         return -1;
     }
@@ -1070,7 +1070,7 @@ static int handle_rebuild(char *post_data)
     if (mysql_query(conn, sql_cmd) != 0) {
         LOG(AI_LOG_MODULE, AI_LOG_PROC, "rebuild query failed: %s\n", mysql_error(conn));
         printf("{\"code\":1,\"msg\":\"query failed\"}\n");
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         return -1;
     }
@@ -1078,7 +1078,7 @@ static int handle_rebuild(char *post_data)
     MYSQL_RES *res = mysql_store_result(conn);
     if (!res) {
         printf("{\"code\":1,\"msg\":\"no result\"}\n");
-        mysql_close(conn);
+        msql_close(conn);
         cJSON_Delete(root);
         return -1;
     }
@@ -1112,7 +1112,7 @@ static int handle_rebuild(char *post_data)
     LOG(AI_LOG_MODULE, AI_LOG_PROC, "rebuild done: %d vectors added\n", count);
     printf("{\"code\":0,\"msg\":\"rebuilt\",\"count\":%d}\n", count);
 
-    mysql_close(conn);
+    msql_close(conn);
     cJSON_Delete(root);
     return 0;
 }

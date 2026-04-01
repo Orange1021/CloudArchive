@@ -5,6 +5,38 @@
 
 #include "redis_op.h"
 
+static redisContext *g_redis_nopwd_conn = NULL;
+static int g_redis_atexit_registered = 0;
+static char g_redis_nopwd_ip[64] = {0};
+static char g_redis_nopwd_port[16] = {0};
+
+static void rop_nopwd_cleanup(void)
+{
+    if (g_redis_nopwd_conn != NULL)
+    {
+        redisFree(g_redis_nopwd_conn);
+        g_redis_nopwd_conn = NULL;
+    }
+}
+
+static int rop_nopwd_is_alive(redisContext *conn)
+{
+    redisReply *reply = NULL;
+    if (conn == NULL || conn->err)
+    {
+        return 0;
+    }
+
+    reply = redisCommand(conn, "PING");
+    if (reply == NULL)
+    {
+        return 0;
+    }
+
+    freeReplyObject(reply);
+    return 1;
+}
+
 
 /* -------------------------------------------*/
 /**
@@ -352,6 +384,25 @@ redisContext* rop_connectdb_nopwd(char *ip_str, char* port_str)
 	redisContext *conn = NULL;
 	uint16_t port = atoi(port_str);
 
+    if (g_redis_atexit_registered == 0)
+    {
+        atexit(rop_nopwd_cleanup);
+        g_redis_atexit_registered = 1;
+    }
+
+    if (g_redis_nopwd_conn != NULL)
+    {
+        if (strcmp(g_redis_nopwd_ip, ip_str) == 0 &&
+            strcmp(g_redis_nopwd_port, port_str) == 0 &&
+            rop_nopwd_is_alive(g_redis_nopwd_conn))
+        {
+            return g_redis_nopwd_conn;
+        }
+
+        redisFree(g_redis_nopwd_conn);
+        g_redis_nopwd_conn = NULL;
+    }
+
 	conn = redisConnect(ip_str, port);
 
 	if (conn  == NULL) {
@@ -367,6 +418,9 @@ redisContext* rop_connectdb_nopwd(char *ip_str, char* port_str)
 	}
 	
 	LOG(REDIS_LOG_MODULE, REDIS_LOG_PROC,"[+][GMS_REDIS]Connect %s:%d SUCCESS!\n", ip_str, port);
+    g_redis_nopwd_conn = conn;
+    snprintf(g_redis_nopwd_ip, sizeof(g_redis_nopwd_ip), "%s", ip_str);
+    snprintf(g_redis_nopwd_port, sizeof(g_redis_nopwd_port), "%s", port_str);
 
 END:
 	return conn;
@@ -520,6 +574,13 @@ void rop_disconnect(redisContext* conn)
 	if (conn == NULL) {
 		return ;
 	}
+
+    if (conn == g_redis_nopwd_conn)
+    {
+        /* Keep process-level no-password redis connection for reuse. */
+        return;
+    }
+
 	redisFree(conn);
 	
 	LOG(REDIS_LOG_MODULE, REDIS_LOG_PROC,"[+][GMS_REDIS]Disconnect SUCCESS!\n");

@@ -8,6 +8,7 @@
 
 void print_error(MYSQL *conn, const char *title);
 MYSQL *msql_conn(char *user_name, char *passwd, char *db_name);
+void msql_close(MYSQL *conn);
 void process_result_test(MYSQL *conn, MYSQL_RES *res_set);
 int process_result_one(MYSQL *conn, char *sql_cmd, char *buf);
 

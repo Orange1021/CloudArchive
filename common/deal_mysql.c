@@ -8,20 +8,24 @@
 
 #include "cfg.h"
 
-void print_error(MYSQL *conn, const char *title)
+static MYSQL *g_mysql_conn = NULL;
+static int g_mysql_atexit_registered = 0;
+static char g_mysql_host[128] = {0};
+static char g_mysql_user[128] = {0};
+static char g_mysql_db[128] = {0};
+
+static void msql_cleanup(void)
 {
-    fprintf(stderr, "%s:\nError %u (%s)\n", title, mysql_errno(conn), mysql_error(conn));
+    if (g_mysql_conn != NULL)
+    {
+        mysql_close(g_mysql_conn);
+        g_mysql_conn = NULL;
+    }
 }
 
-MYSQL *msql_conn(char *user_name, char *passwd, char *db_name)
+static MYSQL *msql_connect_new(char *user_name, char *passwd, char *db_name)
 {
     MYSQL *conn = NULL;
-    char mysql_host[128] = {0};
-
-    if (get_cfg_value(CFG_PATH, "mysql", "ip", mysql_host) != 0)
-    {
-        strcpy(mysql_host, "localhost");
-    }
 
     conn = mysql_init(NULL);
     if (conn == NULL)
@@ -30,7 +34,7 @@ MYSQL *msql_conn(char *user_name, char *passwd, char *db_name)
         return NULL;
     }
 
-    if (mysql_real_connect(conn, mysql_host, user_name, passwd, db_name, 0, NULL, 0) == NULL)
+    if (mysql_real_connect(conn, g_mysql_host, user_name, passwd, db_name, 0, NULL, 0) == NULL)
     {
         fprintf(stderr, "mysql connect failed: Error %u(%s)\n", mysql_errno(conn), mysql_error(conn));
         mysql_close(conn);
@@ -38,6 +42,73 @@ MYSQL *msql_conn(char *user_name, char *passwd, char *db_name)
     }
 
     return conn;
+}
+
+void print_error(MYSQL *conn, const char *title)
+{
+    fprintf(stderr, "%s:\nError %u (%s)\n", title, mysql_errno(conn), mysql_error(conn));
+}
+
+MYSQL *msql_conn(char *user_name, char *passwd, char *db_name)
+{
+    if (g_mysql_atexit_registered == 0)
+    {
+        atexit(msql_cleanup);
+        g_mysql_atexit_registered = 1;
+    }
+
+    if (g_mysql_host[0] == '\0')
+    {
+        if (get_cfg_value(CFG_PATH, "mysql", "ip", g_mysql_host) != 0)
+        {
+            strcpy(g_mysql_host, "localhost");
+        }
+    }
+
+    if (user_name == NULL || passwd == NULL || db_name == NULL)
+    {
+        return NULL;
+    }
+
+    if (g_mysql_conn != NULL)
+    {
+        /* Reuse one long-lived connection per CGI process. */
+        if (strcmp(g_mysql_user, user_name) == 0 &&
+            strcmp(g_mysql_db, db_name) == 0 &&
+            mysql_ping(g_mysql_conn) == 0)
+        {
+            return g_mysql_conn;
+        }
+        mysql_close(g_mysql_conn);
+        g_mysql_conn = NULL;
+    }
+
+    g_mysql_conn = msql_connect_new(user_name, passwd, db_name);
+    if (g_mysql_conn == NULL)
+    {
+        g_mysql_user[0] = '\0';
+        g_mysql_db[0] = '\0';
+        return NULL;
+    }
+
+    snprintf(g_mysql_user, sizeof(g_mysql_user), "%s", user_name);
+    snprintf(g_mysql_db, sizeof(g_mysql_db), "%s", db_name);
+    return g_mysql_conn;
+}
+
+void msql_close(MYSQL *conn)
+{
+    if (conn == NULL)
+    {
+        return;
+    }
+
+    if (conn == g_mysql_conn)
+    {
+        return;
+    }
+
+    mysql_close(conn);
 }
 
 void process_result_test(MYSQL *conn, MYSQL_RES *res_set)
