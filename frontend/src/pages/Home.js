@@ -322,8 +322,7 @@ const Home = () => {
                     <Tag color={item.score >= 0.6 ? 'green' : item.score >= 0.4 ? 'blue' : 'orange'} style={{ marginLeft: 12 }}>
                       鐩镐技搴?{(Math.max(0, item.score) * 100).toFixed(1)}%
                     </Tag>
-                    {item.url && (
-                      <Button
+                    <Button
                         type="link"
                         icon={<DownloadOutlined />}
                         onClick={() => handleDownload({
@@ -334,7 +333,6 @@ const Home = () => {
                       >
                         涓嬭浇
                       </Button>
-                    )}
                   </div>
                 )}
               />
@@ -411,7 +409,7 @@ const Home = () => {
             >
               <List.Item.Meta
                 avatar={
-                  ['png','jpg','jpeg','gif','bmp','webp','svg'].includes((item.type || '').toLowerCase())
+                  ['png','jpg','jpeg','gif','bmp','webp','svg'].includes((item.type || '').toLowerCase()) && item.url
                     ? <Avatar src={item.url} shape="square" />
                     : <Avatar icon={<FileOutlined />} shape="square" />
                 }

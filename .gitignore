@@ -36,6 +36,7 @@ Desktop.ini
 .docker-temp/
 tmp_fastdfs_src/
 txt/
+temp/
 
 # Environment files
 .env

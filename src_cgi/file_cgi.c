@@ -369,7 +369,9 @@ static void handle_list(const unsigned char *body, const char *order)
     else if (order && strcmp(order, "pvdesc") == 0) ord = " order by u.pv desc ";
 
     if (sql_snprintf_safe(sql, sizeof(sql),
-                          "select u.user,u.md5,u.create_time,u.file_name,u.shared_status,u.pv,f.url,f.size,f.type "
+                          "select u.user,u.md5,u.create_time,u.file_name,u.shared_status,u.pv,"
+                          "case when u.shared_status=1 then f.url else '' end as url,"
+                          "f.size,f.type "
                           "from user_file_list u join file_info f on u.md5=f.md5 where u.user='%s' %s limit %d,%d",
                           eu, ord, start, count) != 0)
     {
@@ -729,6 +731,104 @@ static const char *content_type_by_name(const char *filename)
     return "application/octet-stream";
 }
 
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void url_decode(const char *src, char *dst, size_t dst_size)
+{
+    size_t si = 0, di = 0;
+    if (!src || !dst || dst_size == 0) return;
+    while (src[si] != '\0' && di + 1 < dst_size)
+    {
+        if (src[si] == '%' && src[si + 1] != '\0' && src[si + 2] != '\0')
+        {
+            int hi = hex_val(src[si + 1]);
+            int lo = hex_val(src[si + 2]);
+            if (hi >= 0 && lo >= 0)
+            {
+                dst[di++] = (char)((hi << 4) | lo);
+                si += 3;
+                continue;
+            }
+        }
+        if (src[si] == '+')
+            dst[di++] = ' ';
+        else
+            dst[di++] = src[si];
+        si++;
+    }
+    dst[di] = '\0';
+}
+
+static void handle_upload(const unsigned char *body, size_t body_len,
+                          const char *md5, const char *filename_q,
+                          const char *upload_user, const char *upload_token)
+{
+    char filename[FILE_NAME_LEN] = {0};
+    char fileid[TEMP_BUF_MAX_LEN] = {0};
+    char safe_user[USER_NAME_LEN] = {0};
+    char safe_name[FILE_NAME_LEN] = {0};
+    char tmp_file[512] = {0};
+    int fd = -1;
+    size_t written = 0;
+    long fsize = (long)body_len;
+
+    if (!upload_user || !upload_token || upload_user[0] == '\0' || upload_token[0] == '\0')
+    { write_code(HTTP_RESP_TOKEN_ERR, "token required"); return; }
+    if (verify_token((char *)upload_user, (char *)upload_token) != 0)
+    { write_code(HTTP_RESP_TOKEN_ERR, "token invalid"); return; }
+    if (!md5 || !is_valid_md5(md5))
+    { write_code(HTTP_RESP_FAIL, "invalid md5"); return; }
+    if (!filename_q || filename_q[0] == '\0')
+    { write_code(HTTP_RESP_FAIL, "missing filename"); return; }
+
+    url_decode(filename_q, filename, sizeof(filename));
+    if (!is_safe_filename(filename))
+    { write_code(HTTP_RESP_FAIL, "invalid filename"); return; }
+
+    mkdir(CHUNK_TEMP_DIR, 0755);
+    sanitize_path_component(upload_user, safe_user, sizeof(safe_user));
+    sanitize_path_component(filename, safe_name, sizeof(safe_name));
+    snprintf(tmp_file, sizeof(tmp_file), "%s/up_%s_%ld_%s", CHUNK_TEMP_DIR, safe_user, (long)time(NULL), safe_name);
+
+    fd = open(tmp_file, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd < 0) { write_code(HTTP_RESP_FAIL, "open temp fail"); return; }
+    while (written < body_len)
+    {
+        ssize_t n = write(fd, body + written, body_len - written);
+        if (n <= 0) break;
+        written += (size_t)n;
+    }
+    close(fd);
+    if (written != body_len)
+    {
+        unlink(tmp_file);
+        write_code(HTTP_RESP_FAIL, "write temp fail");
+        return;
+    }
+
+    if (fdfs_upload_file_lb(tmp_file, fdfs_cli_conf, fileid) != 0)
+    {
+        unlink(tmp_file);
+        write_code(HTTP_RESP_FAIL, "storage upload fail");
+        return;
+    }
+    unlink(tmp_file);
+
+    if (save_uploaded_fileinfo(upload_user, filename, md5, fsize, fileid) != 0)
+    {
+        write_code(HTTP_RESP_FAIL, "db save fail");
+        return;
+    }
+
+    write_code(HTTP_RESP_OK, "ok");
+}
+
 static void handle_download(const unsigned char *body)
 {
     cJSON *root = cJSON_Parse((const char *)body);
@@ -858,7 +958,7 @@ int main(void)
 
     while (FCGI_Accept() >= 0)
     {
-        char cmd[64] = {0}, order[32] = {0}, q_md5[MD5_LEN] = {0}, q_idx[32] = {0};
+        char cmd[64] = {0}, order[32] = {0}, q_md5[MD5_LEN] = {0}, q_idx[32] = {0}, q_filename[FILE_NAME_LEN * 4] = {0};
         char q_user[USER_NAME_LEN] = {0}, q_token[TOKEN_LEN] = {0};
         const char *h_user = getenv("HTTP_X_USER");
         const char *h_token = getenv("HTTP_TOKEN");
@@ -875,13 +975,14 @@ int main(void)
             query_parse_key_value(query, "order", order, NULL);
             query_parse_key_value(query, "md5", q_md5, NULL);
             query_parse_key_value(query, "index", q_idx, NULL);
+            query_parse_key_value(query, "filename", q_filename, NULL);
             query_parse_key_value(query, "user", q_user, NULL);
             query_parse_key_value(query, "token", q_token, NULL);
         }
         upload_user = q_user[0] ? q_user : h_user;
         upload_token = q_token[0] ? q_token : h_token;
 
-        if (strcmp(cmd, "chunk_upload") == 0) max_body = FILE_CHUNK_MAX_BODY;
+        if (strcmp(cmd, "chunk_upload") == 0 || strcmp(cmd, "upload") == 0) max_body = FILE_CHUNK_MAX_BODY;
         if (read_body(&body, &body_len, max_body) != 0) { write_code(HTTP_RESP_FAIL, "bad request"); continue; }
 
         if (strcmp(cmd, "list") == 0) handle_list(body, order[0] ? order : "normal");
@@ -890,6 +991,7 @@ int main(void)
         else if (strcmp(cmd, "chunk_init") == 0) handle_chunk_init(body);
         else if (strcmp(cmd, "chunk_upload") == 0) handle_chunk_upload(body, body_len, q_md5, q_idx, upload_user, upload_token);
         else if (strcmp(cmd, "chunk_merge") == 0) handle_chunk_merge(body);
+        else if (strcmp(cmd, "upload") == 0) handle_upload(body, body_len, q_md5, q_filename, upload_user, upload_token);
         else if (strcmp(cmd, "download") == 0) handle_download(body);
         else write_code(HTTP_RESP_FAIL, "unsupported cmd");
 

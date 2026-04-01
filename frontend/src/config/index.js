@@ -8,5 +8,5 @@ export const API_CONFIG = {
     AI: '/api/ai'
   },
   CHUNK_SIZE: 10 * 1024 * 1024,
-  CHUNK_THRESHOLD: 0
+  CHUNK_THRESHOLD: 10 * 1024 * 1024
 };

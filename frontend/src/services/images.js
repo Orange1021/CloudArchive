@@ -60,11 +60,78 @@ const calculateMD5 = (file) => {
 };
 
 export const uploadImage = async (file, user, onProgress) => {
-  return uploadChunked(file, user, onProgress);
+  const md5 = await calculateMD5(file);
+  const fastPass = await tryMd5FastPass(file, user, md5);
+
+  if (fastPass.hit) {
+    if (onProgress) onProgress(100);
+    return { ...fastPass.data, fastPass: true };
+  }
+
+  const threshold = Number(API_CONFIG.CHUNK_THRESHOLD || 0);
+  if (threshold > 0 && file.size <= threshold) {
+    return uploadDirect(file, user, md5, onProgress);
+  }
+
+  return uploadChunked(file, user, onProgress, md5);
 };
 
-export const uploadChunked = async (file, user, onProgress) => {
-  const md5 = await calculateMD5(file);
+const tryMd5FastPass = async (file, user, md5) => {
+  const response = await fetch(`${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.FILE}?cmd=md5_check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      user: user.username,
+      token: user.token,
+      md5,
+      fileName: file.name
+    })
+  });
+
+  const data = await response.json();
+  if (data.code === 4) {
+    const err = new Error('token expired');
+    err.tokenExpired = true;
+    throw err;
+  }
+  if (data.code === 0 || data.code === 5) {
+    return { hit: true, data };
+  }
+  return { hit: false, data };
+};
+
+const uploadDirect = async (file, user, md5, onProgress) => {
+  if (onProgress) onProgress(10);
+
+  const response = await fetch(
+    `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.FILE}?cmd=upload&md5=${encodeURIComponent(md5)}&filename=${encodeURIComponent(file.name)}&user=${encodeURIComponent(user.username)}&token=${encodeURIComponent(user.token)}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Token': user.token,
+        'X-User': user.username
+      },
+      body: file
+    }
+  );
+
+  const data = await response.json();
+  if (data.code === 4) {
+    const err = new Error('token expired');
+    err.tokenExpired = true;
+    throw err;
+  }
+  if (data.code !== 0 && data.code !== 5) {
+    throw new Error(data.msg || 'direct upload failed');
+  }
+
+  if (onProgress) onProgress(100);
+  return data;
+};
+
+export const uploadChunked = async (file, user, onProgress, presetMd5 = '') => {
+  const md5 = presetMd5 || await calculateMD5(file);
   const chunkSize = API_CONFIG.CHUNK_SIZE;
   const chunkCount = Math.ceil(file.size / chunkSize) || 1;
 

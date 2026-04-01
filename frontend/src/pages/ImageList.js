@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Upload, Card, Row, Col, Modal, message, Tooltip, Progress } from 'antd';
-import { PlusOutlined, ShareAltOutlined, DeleteOutlined, DownloadOutlined, CheckCircleOutlined, LinkOutlined } from '@ant-design/icons';
+import { PlusOutlined, ShareAltOutlined, DeleteOutlined, DownloadOutlined, CheckCircleOutlined, LinkOutlined, FileImageOutlined } from '@ant-design/icons';
 import styled from '@emotion/styled';
 import { useAuth } from '../contexts/AuthContext';
 import { fetchUserImages, uploadImage, deleteImage, shareFile, cancelShareFile, downloadFile } from '../services/images';
@@ -30,6 +30,13 @@ const ImageCard = styled(Card)`
       max-height: 100%;
       object-fit: contain;
       cursor: pointer;
+    }
+
+    .file-placeholder {
+      color: #7a7a7a;
+      text-align: center;
+      font-size: 12px;
+      line-height: 1.6;
     }
   }
 `;
@@ -105,6 +112,10 @@ const ImageList = () => {
   };
 
   const handlePreview = (file) => {
+    if (!file.url) {
+      message.info('Private image preview is disabled. Use download instead.');
+      return;
+    }
     setPreviewImage(file.url);
     setPreviewTitle(file.name || file.file_name || '预览');
     setPreviewVisible(true);
@@ -188,7 +199,16 @@ const ImageList = () => {
         {images.map((image) => (
           <Col xs={24} sm={12} md={8} lg={6} key={image.id || `${image.md5}-${image.file_name || image.name}`}>
             <ImageCard
-              cover={<img alt={image.name || image.file_name} src={image.url} onClick={() => handlePreview(image)} />}
+              cover={
+                image.url ? (
+                  <img alt={image.name || image.file_name} src={image.url} onClick={() => handlePreview(image)} />
+                ) : (
+                  <div className="file-placeholder">
+                    <FileImageOutlined style={{ fontSize: 24 }} />
+                    <div>Private image</div>
+                  </div>
+                )
+              }
               actions={[
                 image.share_status === 1 ? (
                   <Tooltip title="点击取消分享" key="cancel-share">

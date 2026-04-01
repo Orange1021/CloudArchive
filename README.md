@@ -112,6 +112,7 @@ Specific actions are selected by `cmd` query parameter.
 
 - `cmd=list`
 - `cmd=md5_check`
+- `cmd=upload` (small file direct upload)
 - `cmd=chunk_init`
 - `cmd=chunk_upload`
 - `cmd=chunk_merge`

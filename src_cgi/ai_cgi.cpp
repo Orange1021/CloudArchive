@@ -957,14 +957,8 @@ static int handle_search(char *post_data)
                 // 先查用户自己的文件
                 int fname_ret = process_result_one(conn, fname_sql, file_name);
                 if (fname_ret != 0) {
-                    // 尝试查所有用户的文件名
-                    if (sql_snprintf_safe(fname_sql, sizeof(fname_sql),
-                                          "SELECT file_name FROM user_file_list WHERE md5='%s' LIMIT 1",
-                                          file_md5) != 0) {
-                        mysql_free_result(res);
-                        continue;
-                    }
-                    process_result_one(conn, fname_sql, file_name);
+                    mysql_free_result(res);
+                    continue;
                 }
 
                 cJSON *file_obj = cJSON_CreateObject();
@@ -972,11 +966,24 @@ static int handle_search(char *post_data)
                 cJSON_AddStringToObject(file_obj, "filename", file_name);
                 cJSON_AddStringToObject(file_obj, "description", row[1] ? row[1] : "");
 
-                // 文件 URL（数据库已存储完整 URL）
-                if (row[2] && strlen(row[2]) > 0) {
-                    cJSON_AddStringToObject(file_obj, "url", row[2]);
-                } else {
-                    cJSON_AddStringToObject(file_obj, "url", "");
+                {
+                    int can_direct = 0;
+                    char share_sql[1024] = {0};
+                    char shared_buf[16] = {0};
+                    if (sql_snprintf_safe(share_sql, sizeof(share_sql),
+                                          "SELECT MAX(shared_status) FROM user_file_list WHERE user='%s' AND md5='%s'",
+                                          escaped_user, file_md5) == 0 &&
+                        process_result_one(conn, share_sql, shared_buf) == 0 &&
+                        atoi(shared_buf) == 1)
+                    {
+                        can_direct = 1;
+                    }
+
+                    if (can_direct && row[2] && strlen(row[2]) > 0) {
+                        cJSON_AddStringToObject(file_obj, "url", row[2]);
+                    } else {
+                        cJSON_AddStringToObject(file_obj, "url", "");
+                    }
                 }
 
                 cJSON_AddStringToObject(file_obj, "size", row[3] ? row[3] : "0");
