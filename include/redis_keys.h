@@ -24,6 +24,7 @@
 |   zlexcount zset [member [member 判断某个成员是否存在，存在返回1，不存在返回0
 `---------------------------------------------------------*/
 #define FILE_PUBLIC_ZSET                  "FILE_PUBLIC_ZSET"
+#define FILE_PUBLIC_LATEST_ZSET           "FILE_PUBLIC_LATEST_ZSET"
 
 /*-------------------------------------------------------
 | 文件标示和文件名对应表 (HASH)
@@ -41,4 +42,3 @@
 #define SHARE_PIC_COUNT               "SHARE_PIC_COUNT"     // 用户分享图片数量 SHARE_PIC_COUNT+username
 
 #endif
-

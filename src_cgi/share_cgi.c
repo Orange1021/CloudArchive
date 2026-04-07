@@ -188,7 +188,7 @@ static redisContext *rank_redis_connect(void)
     return rop_connectdb_nopwd(redis_ip, redis_port);
 }
 
-static void rank_redis_zadd_public(const char *share_id, long pv)
+static void rank_redis_zadd_public(const char *share_id, long pv, long create_ts)
 {
     redisContext *r = NULL;
     redisReply *reply = NULL;
@@ -198,6 +198,8 @@ static void rank_redis_zadd_public(const char *share_id, long pv)
     if (!r) return;
 
     reply = redisCommand(r, "ZADD %s %ld %s", FILE_PUBLIC_ZSET, pv, share_id);
+    if (reply) freeReplyObject(reply);
+    reply = redisCommand(r, "ZADD %s %ld %s", FILE_PUBLIC_LATEST_ZSET, create_ts, share_id);
     if (reply) freeReplyObject(reply);
     rop_disconnect(r);
 }
@@ -212,6 +214,8 @@ static void rank_redis_zrem_public(const char *share_id)
     if (!r) return;
 
     reply = redisCommand(r, "ZREM %s %s", FILE_PUBLIC_ZSET, share_id);
+    if (reply) freeReplyObject(reply);
+    reply = redisCommand(r, "ZREM %s %s", FILE_PUBLIC_LATEST_ZSET, share_id);
     if (reply) freeReplyObject(reply);
     rop_disconnect(r);
 }
@@ -247,6 +251,8 @@ static void rank_redis_remove_public_by_file(MYSQL *conn, const char *esc_user, 
         if (!row[0] || row[0][0] == '\0') continue;
         reply = redisCommand(r, "ZREM %s %s", FILE_PUBLIC_ZSET, row[0]);
         if (reply) freeReplyObject(reply);
+        reply = redisCommand(r, "ZREM %s %s", FILE_PUBLIC_LATEST_ZSET, row[0]);
+        if (reply) freeReplyObject(reply);
     }
 
     mysql_free_result(res);
@@ -256,32 +262,39 @@ static void rank_redis_remove_public_by_file(MYSQL *conn, const char *esc_user, 
 static void rank_redis_warmup_if_empty(MYSQL *conn)
 {
     redisContext *r = NULL;
-    redisReply *card_reply = NULL;
+    redisReply *card_hot = NULL;
+    redisReply *card_latest = NULL;
     MYSQL_RES *res = NULL;
     MYSQL_ROW row = NULL;
     char sql[1024] = {0};
+    int hot_ready = 0;
+    int latest_ready = 0;
 
     if (!conn) return;
 
     r = rank_redis_connect();
     if (!r) return;
 
-    card_reply = redisCommand(r, "ZCARD %s", FILE_PUBLIC_ZSET);
-    if (!card_reply || card_reply->type != REDIS_REPLY_INTEGER)
+    card_hot = redisCommand(r, "ZCARD %s", FILE_PUBLIC_ZSET);
+    card_latest = redisCommand(r, "ZCARD %s", FILE_PUBLIC_LATEST_ZSET);
+    if (!card_hot || card_hot->type != REDIS_REPLY_INTEGER || !card_latest || card_latest->type != REDIS_REPLY_INTEGER)
     {
-        if (card_reply) freeReplyObject(card_reply);
+        if (card_hot) freeReplyObject(card_hot);
+        if (card_latest) freeReplyObject(card_latest);
         rop_disconnect(r);
         return;
     }
-    if (card_reply->integer > 0)
+    hot_ready = card_hot->integer > 0;
+    latest_ready = card_latest->integer > 0;
+    freeReplyObject(card_hot);
+    freeReplyObject(card_latest);
+    if (hot_ready && latest_ready)
     {
-        freeReplyObject(card_reply);
         rop_disconnect(r);
         return;
     }
-    freeReplyObject(card_reply);
 
-    if (sql_snprintf_safe(sql, sizeof(sql), "select share_id,pv from share_record where scope='public' and status=1") != 0)
+    if (sql_snprintf_safe(sql, sizeof(sql), "select share_id,pv,unix_timestamp(create_time) from share_record where scope='public' and status=1") != 0)
     {
         rop_disconnect(r);
         return;
@@ -302,9 +315,13 @@ static void rank_redis_warmup_if_empty(MYSQL *conn)
     {
         redisReply *reply = NULL;
         long pv = 0;
+        long create_ts = 0;
         if (!row[0] || row[0][0] == '\0') continue;
         if (row[1]) pv = atol(row[1]);
+        if (row[2]) create_ts = atol(row[2]);
         reply = redisCommand(r, "ZADD %s %ld %s", FILE_PUBLIC_ZSET, pv, row[0]);
+        if (reply) freeReplyObject(reply);
+        reply = redisCommand(r, "ZADD %s %ld %s", FILE_PUBLIC_LATEST_ZSET, create_ts, row[0]);
         if (reply) freeReplyObject(reply);
     }
 
@@ -380,7 +397,7 @@ static void handle_create(const unsigned char *body)
 
     if (strcmp(scope, "public") == 0)
     {
-        rank_redis_zadd_public(share_id, 0);
+        rank_redis_zadd_public(share_id, 0, (long)time(NULL));
     }
 
     mysql_autocommit(conn, 1); msql_close(conn); cJSON_Delete(root);
@@ -453,7 +470,7 @@ static void handle_list_public(int ranking, const unsigned char *body)
     cJSON *root = cJSON_Parse((const char *)body);
     int start = 0, count = 50;
     MYSQL *conn = NULL;
-    char sql[2048] = {0};
+    char sql[16384] = {0};
     const char *order = ranking ? "s.pv desc" : "s.create_time desc";
 
     if (root)
@@ -470,93 +487,102 @@ static void handle_list_public(int ranking, const unsigned char *body)
     if (!conn) { if (root) cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "db connect fail"); return; }
     mysql_query(conn, "set names utf8mb4");
 
-    if (ranking)
+    rank_redis_warmup_if_empty(conn);
+    redisContext *r = rank_redis_connect();
+    if (r)
     {
-        redisContext *r = rank_redis_connect();
-        cJSON *resp = cJSON_CreateObject();
-        cJSON *arr = cJSON_CreateArray();
-        int rcnt = 0;
+        const char *zset_key = ranking ? FILE_PUBLIC_ZSET : FILE_PUBLIC_LATEST_ZSET;
+        redisReply *reply = redisCommand(r, "ZREVRANGE %s %d %d", zset_key, start, start + count - 1);
+        if (reply && reply->type == REDIS_REPLY_ARRAY && reply->elements > 0)
+        {
+            char share_ids[200][SHARE_ID_MAX_LEN] = {{0}};
+            int found_flags[200] = {0};
+            int id_count = 0;
+            char in_clause[8192] = {0};
+            char field_clause[8192] = {0};
+            size_t in_used = 0, field_used = 0;
 
-        rank_redis_warmup_if_empty(conn);
-        if (!r)
-        {
-            cJSON_Delete(arr);
-            cJSON_Delete(resp);
-            ranking = 0;
-        }
-        else
-        {
-            redisReply *reply = redisCommand(r, "ZREVRANGE %s %d %d WITHSCORES", FILE_PUBLIC_ZSET, start, start + count - 1);
-            if (!reply || reply->type != REDIS_REPLY_ARRAY)
+            for (size_t i = 0; i < reply->elements && id_count < count && id_count < 200; ++i)
             {
-                if (reply) freeReplyObject(reply);
-                rop_disconnect(r);
-                cJSON_Delete(arr);
-                cJSON_Delete(resp);
-                ranking = 0;
+                const char *share_id = reply->element[i] ? reply->element[i]->str : NULL;
+                char esid[SHARE_ID_MAX_LEN * 2 + 1] = {0};
+                int n = 0;
+                if (!share_id || !is_safe_share_id(share_id)) continue;
+
+                esc(conn, share_id, esid, sizeof(esid));
+                snprintf(share_ids[id_count], sizeof(share_ids[id_count]), "%s", share_id);
+
+                n = snprintf(in_clause + in_used, sizeof(in_clause) - in_used, "%s'%s'", id_count == 0 ? "" : ",", esid);
+                if (n < 0 || (size_t)n >= sizeof(in_clause) - in_used) break;
+                in_used += (size_t)n;
+
+                n = snprintf(field_clause + field_used, sizeof(field_clause) - field_used, "%s'%s'", id_count == 0 ? "" : ",", esid);
+                if (n < 0 || (size_t)n >= sizeof(field_clause) - field_used) break;
+                field_used += (size_t)n;
+
+                id_count++;
             }
-            else
+
+            if (id_count > 0 &&
+                sql_snprintf_safe(sql, sizeof(sql),
+                                  "select s.share_id,s.owner,s.md5,s.file_name,s.pv,s.create_time,f.url,f.size,f.type "
+                                  "from share_record s join file_info f on s.md5=f.md5 "
+                                  "where s.share_id in (%s) and s.scope='public' and s.status=1 "
+                                  "order by FIELD(s.share_id,%s)",
+                                  in_clause, field_clause) == 0 &&
+                mysql_query(conn, sql) == 0)
             {
-                for (size_t i = 0; i + 1 < reply->elements; i += 2)
+                MYSQL_RES *res = mysql_store_result(conn);
+                if (res)
                 {
-                    const char *share_id = reply->element[i]->str;
-                    const char *score_str = reply->element[i + 1]->str;
-                    char esid[SHARE_ID_MAX_LEN * 2 + 1] = {0};
-                    long pv = 0;
+                    cJSON *resp = cJSON_CreateObject();
+                    cJSON *arr = cJSON_CreateArray();
+                    MYSQL_ROW row = NULL;
+                    int rcnt = 0;
 
-                    if (!share_id || share_id[0] == '\0') continue;
-                    if (score_str) pv = atol(score_str);
-                    esc(conn, share_id, esid, sizeof(esid));
-
-                    if (sql_snprintf_safe(sql, sizeof(sql),
-                                          "select s.owner,s.md5,s.file_name,s.create_time,f.url,f.size,f.type "
-                                          "from share_record s join file_info f on s.md5=f.md5 "
-                                          "where s.share_id='%s' and s.scope='public' and s.status=1 limit 1",
-                                          esid) != 0)
+                    while ((row = mysql_fetch_row(res)) != NULL)
                     {
-                        continue;
+                        cJSON *it = cJSON_CreateObject();
+                        if (row[0])
+                        {
+                            for (int j = 0; j < id_count; ++j)
+                            {
+                                if (strcmp(share_ids[j], row[0]) == 0) { found_flags[j] = 1; break; }
+                            }
+                        }
+                        if (row[1]) cJSON_AddStringToObject(it, "user", row[1]);
+                        if (row[2]) cJSON_AddStringToObject(it, "md5", row[2]);
+                        if (row[3]) cJSON_AddStringToObject(it, "file_name", row[3]);
+                        if (row[4]) cJSON_AddNumberToObject(it, "pv", atol(row[4]));
+                        if (row[5]) cJSON_AddStringToObject(it, "create_time", row[5]);
+                        if (row[6]) cJSON_AddStringToObject(it, "url", row[6]);
+                        if (row[7]) cJSON_AddNumberToObject(it, "size", atol(row[7]));
+                        if (row[8]) cJSON_AddStringToObject(it, "type", row[8]);
+                        cJSON_AddNumberToObject(it, "share_status", 1);
+                        cJSON_AddItemToArray(arr, it);
+                        rcnt++;
                     }
+                    mysql_free_result(res);
 
-                    if (mysql_query(conn, sql) != 0) continue;
-                    MYSQL_RES *one = mysql_store_result(conn);
-                    if (!one) continue;
-                    MYSQL_ROW row = mysql_fetch_row(one);
-                    if (!row)
-                    {
-                        mysql_free_result(one);
-                        rank_redis_zrem_public(share_id);
-                        continue;
-                    }
+                    for (int j = 0; j < id_count; ++j)
+                        if (!found_flags[j]) rank_redis_zrem_public(share_ids[j]);
 
-                    cJSON *it = cJSON_CreateObject();
-                    if (row[0]) cJSON_AddStringToObject(it, "user", row[0]);
-                    if (row[1]) cJSON_AddStringToObject(it, "md5", row[1]);
-                    if (row[2]) cJSON_AddStringToObject(it, "file_name", row[2]);
-                    cJSON_AddNumberToObject(it, "pv", pv);
-                    if (row[3]) cJSON_AddStringToObject(it, "create_time", row[3]);
-                    if (row[4]) cJSON_AddStringToObject(it, "url", row[4]);
-                    if (row[5]) cJSON_AddNumberToObject(it, "size", atol(row[5]));
-                    if (row[6]) cJSON_AddStringToObject(it, "type", row[6]);
-                    cJSON_AddNumberToObject(it, "share_status", 1);
-                    cJSON_AddItemToArray(arr, it);
-                    rcnt++;
+                    cJSON_AddNumberToObject(resp, "code", HTTP_RESP_OK);
+                    cJSON_AddNumberToObject(resp, "count", rcnt);
+                    cJSON_AddItemToObject(resp, "files", arr);
+                    write_json(resp);
+                    cJSON_Delete(resp);
 
-                    mysql_free_result(one);
+                    freeReplyObject(reply);
+                    rop_disconnect(r);
+                    msql_close(conn);
+                    if (root) cJSON_Delete(root);
+                    return;
                 }
-
-                freeReplyObject(reply);
-                rop_disconnect(r);
-
-                cJSON_AddNumberToObject(resp, "code", HTTP_RESP_OK);
-                cJSON_AddNumberToObject(resp, "count", rcnt);
-                cJSON_AddItemToObject(resp, "files", arr);
-                write_json(resp);
-                cJSON_Delete(resp);
-                msql_close(conn);
-                if (root) cJSON_Delete(root);
-                return;
             }
         }
+        if (reply) freeReplyObject(reply);
+        rop_disconnect(r);
     }
 
     if (sql_snprintf_safe(sql, sizeof(sql),

@@ -18,7 +18,6 @@ import styled from '@emotion/styled';
 import { useAuth } from '../contexts/AuthContext';
 import { fetchUserImages, uploadImage, deleteImage, shareFile, cancelShareFile, downloadFile } from '../services/images';
 import { buildShareLink } from '../services/share';
-import { describeFile } from '../services/ai';
 
 const UploadCard = styled(Card)`
   width: 100%;
@@ -50,7 +49,7 @@ const FileList = () => {
   const fetchFiles = useCallback(async () => {
     try {
       const data = await fetchUserImages(user);
-      // 杩囨护鍑洪潪鍥剧墖鏂囦欢
+      // 过滤图片文件，只显示非图片文件。
       const imageExts = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'ico'];
       const nonImageFiles = data.filter(f => {
         const ext = (f.type || '').toLowerCase();
@@ -58,32 +57,32 @@ const FileList = () => {
       });
       setFiles(nonImageFiles);
     } catch (error) {
-      console.error('鑾峰彇鏂囦欢鍒楄〃閿欒锛?', error);
+      console.error('获取文件列表错误:', error);
       if (error.tokenExpired) {
-        message.error('鐧诲綍宸茶繃鏈燂紝璇烽噸鏂扮櫥褰?');
+        message.error('登录已过期，请重新登录');
         logout();
         return;
       }
-      message.error('鑾峰彇鏂囦欢鍒楄〃澶辫触锛岃妫€鏌ョ綉缁滆繛鎺?');
+      message.error('获取文件列表失败，请检查网络连接');
     }
   }, [user, logout]);
 
   const handleUpload = async (file) => {
-    // 浣跨敤 ref 鍚屾鍒ゆ柇锛岄槻姝㈠紓姝ョ姸鎬佹洿鏂板鑷寸殑閲嶅瑙﹀彂
+    // 用 ref 同步判断，避免异步状态更新导致重复触发。
     if (uploadingRef.current) return;
     uploadingRef.current = true;
+
     try {
       setUploading(true);
       setUploadProgress(0);
       await uploadImage(file, user, (progress) => {
         setUploadProgress(progress);
       });
-      message.success('涓婁紶鎴愬姛锛?');
-      describeFile(file, user).catch(() => {});
+      message.success('上传成功');
       fetchFiles();
     } catch (error) {
-      console.error('涓婁紶閿欒锛?', error);
-      message.error('涓婁紶澶辫触锛?');
+      console.error('上传错误:', error);
+      message.error('上传失败');
     } finally {
       uploadingRef.current = false;
       setUploading(false);
@@ -94,45 +93,49 @@ const FileList = () => {
   const handleDelete = async (record) => {
     try {
       await deleteImage(record, user);
-      message.success('鍒犻櫎鎴愬姛锛?');
+      message.success('删除成功');
       fetchFiles();
     } catch (error) {
-      console.error('鍒犻櫎閿欒锛?', error);
-      message.error('鍒犻櫎澶辫触锛?');
+      console.error('删除错误:', error);
+      message.error('删除失败');
     }
   };
 
   const handleShare = async (record) => {
     try {
       await shareFile(record, user);
-      message.success('鍒嗕韩鎴愬姛锛?');
+      message.success('分享成功');
       fetchFiles();
     } catch (error) {
-      console.error('鍒嗕韩閿欒锛?', error);
-      message.error('鍒嗕韩澶辫触锛?');
+      console.error('分享错误:', error);
+      message.error('分享失败');
     }
   };
 
   const handleCancelShare = async (record) => {
     try {
       await cancelShareFile(record, user);
-      message.success('鍙栨秷鍒嗕韩鎴愬姛锛?');
+      message.success('取消分享成功');
       fetchFiles();
     } catch (error) {
-      console.error('鍙栨秷鍒嗕韩閿欒锛?', error);
-      message.error('鍙栨秷鍒嗕韩澶辫触锛?');
+      console.error('取消分享错误:', error);
+      message.error('取消分享失败');
     }
   };
 
   const handleLinkShare = async (record) => {
     const inputCode = window.prompt('可选：输入提取码（留空自动生成）', '');
     if (inputCode === null) return;
+
     try {
       const customCode = (inputCode || '').trim();
       const data = await shareFile(record, user, { scope: 'link', code: customCode });
       const shareCode = data.share_code || customCode || '';
       const link = buildShareLink(data.share_id, shareCode);
-      try { await navigator.clipboard.writeText(link); } catch (_) {}
+      try {
+        await navigator.clipboard.writeText(link);
+      } catch (_) {}
+
       Modal.info({
         title: '私链分享已创建',
         content: `链接：${link}${shareCode ? `  提取码：${shareCode}` : ''}`
@@ -147,7 +150,7 @@ const FileList = () => {
     try {
       await downloadFile(record, user);
     } catch (e) {
-      message.error('涓嬭浇澶辫触锛?' + e.message);
+      message.error('下载失败：' + e.message);
     }
   };
 
@@ -170,14 +173,14 @@ const FileList = () => {
       ),
     },
     {
-      title: '绫诲瀷',
+      title: '类型',
       dataIndex: 'type',
       key: 'type',
       width: 80,
       render: (t) => (t || '').toUpperCase(),
     },
     {
-      title: '澶у皬',
+      title: '大小',
       dataIndex: 'size',
       key: 'size',
       width: 100,
@@ -189,39 +192,39 @@ const FileList = () => {
       },
     },
     {
-      title: '涓婁紶鏃堕棿',
+      title: '上传时间',
       dataIndex: 'create_time',
       key: 'create_time',
       width: 180,
     },
     {
-      title: '涓嬭浇娆℃暟',
+      title: '下载次数',
       dataIndex: 'pv',
       key: 'pv',
       width: 90,
     },
     {
-      title: '鎿嶄綔',
+      title: '操作',
       key: 'action',
       width: 200,
       render: (_, record) => (
         <Space>
           {record.share_status === 1 ? (
-            <Tooltip title="鐐瑰嚮鍙栨秷鍒嗕韩">
+            <Tooltip title="点击取消分享">
               <Button type="text" icon={<CheckCircleOutlined style={{ color: '#52c41a' }} />} onClick={() => handleCancelShare(record)} />
             </Tooltip>
           ) : (
-            <Tooltip title="鍒嗕韩">
+            <Tooltip title="分享">
               <Button type="text" icon={<ShareAltOutlined />} onClick={() => handleShare(record)} />
             </Tooltip>
           )}
-          <Tooltip title="涓嬭浇">
+          <Tooltip title="下载">
             <Button type="text" icon={<DownloadOutlined />} onClick={() => handleDownload(record)} />
           </Tooltip>
           <Tooltip title="私链分享">
             <Button type="text" icon={<LinkOutlined />} onClick={() => handleLinkShare(record)} />
           </Tooltip>
-          <Tooltip title="鍒犻櫎">
+          <Tooltip title="删除">
             <Button type="text" danger icon={<DeleteOutlined />} onClick={() => handleDelete(record)} />
           </Tooltip>
         </Space>
@@ -254,13 +257,10 @@ const FileList = () => {
         dataSource={files}
         rowKey="md5"
         pagination={{ pageSize: 10 }}
-        locale={{ emptyText: '鏆傛棤鏂囦欢锛岃涓婁紶' }}
+        locale={{ emptyText: '暂无文件，请上传' }}
       />
     </div>
   );
 };
 
 export default FileList;
-
-
-

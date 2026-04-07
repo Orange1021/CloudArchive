@@ -1,0 +1,12 @@
+{
+  "name": "AI_YunCunChu-main",
+  "private": true,
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "install:frontend": "npm --workspace frontend install",
+    "start:frontend": "npm --workspace frontend start",
+    "build:frontend": "npm --workspace frontend run build"
+  }
+}

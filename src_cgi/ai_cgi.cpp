@@ -534,18 +534,22 @@ static int handle_describe(char *post_data)
     }
     char *md5 = md5_item->valuestring;
     char *filename = filename_item->valuestring;
-    char *type = type_item ? type_item->valuestring : (char *)"";
+    char *type_from_req = type_item ? type_item->valuestring : (char *)"";
+    char type[64] = {0};
 
     if (!user || !token || !md5 || !filename ||
         strlen(user) == 0 || strlen(user) >= USER_NAME_LEN ||
         !is_valid_md5(md5) ||
         strlen(filename) == 0 || strlen(filename) >= FILE_NAME_LEN ||
-        strlen(type) >= 64)
+        strlen(type_from_req) >= 64)
     {
         printf("{\"code\":1,\"msg\":\"invalid fields\"}\n");
         cJSON_Delete(root);
         return -1;
     }
+
+    sanitize_extension(type_from_req, type, sizeof(type));
+    for (int i = 0; type[i] != '\0'; ++i) type[i] = (char)tolower((unsigned char)type[i]);
 
     // 验证 token
     ret = verify_token(user, token);
@@ -570,6 +574,22 @@ static int handle_describe(char *post_data)
 
     // 检查是否已有描述
     char sql_cmd[1024] = {0};
+    char db_type[64] = {0};
+    if (sql_snprintf_safe(sql_cmd, sizeof(sql_cmd), "select type from file_info where md5='%s' limit 1", escaped_md5) != 0) {
+        printf("{\"code\":1,\"msg\":\"sql too long\"}\n");
+        goto END;
+    }
+    if (process_result_one(conn, sql_cmd, db_type) == 0 && db_type[0] != '\0' && strcmp(db_type, "0") != 0) {
+        sanitize_extension(db_type, type, sizeof(type));
+        for (int i = 0; type[i] != '\0'; ++i) type[i] = (char)tolower((unsigned char)type[i]);
+    }
+    if (!is_image_type(type)) {
+        LOG(AI_LOG_MODULE, AI_LOG_PROC, "skip non-image describe, md5=%s, type=%s\n", md5, type);
+        printf("{\"code\":0,\"msg\":\"skipped non-image\",\"skipped\":1}\n");
+        ret = 0;
+        goto END;
+    }
+
     char tmp[64] = {0};
     int qret = -1;
     if (sql_snprintf_safe(sql_cmd, sizeof(sql_cmd), "select status from file_ai_desc where md5='%s'", escaped_md5) != 0) {
@@ -926,7 +946,8 @@ static int handle_search(char *post_data)
                                   "SELECT fad.md5, fad.description, fi.url, fi.size, fi.type "
                                   "FROM file_ai_desc fad "
                                   "JOIN file_info fi ON fad.md5 = fi.md5 "
-                                  "WHERE fad.faiss_id = %ld",
+                                  "WHERE fad.faiss_id = %ld "
+                                  "AND LOWER(fi.type) IN ('png','jpg','jpeg','gif','bmp','webp','svg')",
                                   ids[i]) != 0) {
                 continue;
             }

@@ -1,4 +1,4 @@
-import { API_CONFIG } from '../config';
+import { API_CONFIG, normalizeFileUrl } from '../config';
 
 export const fetchSharedFiles = async (start = 0, count = 50) => {
   const response = await fetch(`${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.SHARE}?cmd=list_public`, {
@@ -13,12 +13,12 @@ export const fetchSharedFiles = async (start = 0, count = 50) => {
       files: (data.files || []).map(file => ({
         ...file,
         name: file.file_name,
-        url: file.url ? file.url.replace(API_CONFIG.STORAGE_URL, API_CONFIG.BASE_URL) : '',
+        url: normalizeFileUrl(file.url),
       })),
       total: data.count || 0
     };
   }
-  throw new Error(data.msg || '鑾峰彇鍏变韩鏂囦欢鍒楄〃澶辫触');
+  throw new Error(data.msg || '??????????');
 };
 
 export const resolveShare = async (shareId, code = '') => {
@@ -33,7 +33,7 @@ export const resolveShare = async (shareId, code = '') => {
 
   const data = await response.json();
   if (data.code !== 0) {
-    throw new Error(data.msg || '分享链接无效');
+    throw new Error(data.msg || '??????');
   }
   return data;
 };
@@ -58,12 +58,12 @@ export const fetchSharedFilesRanking = async (start = 0, count = 50) => {
     return {
       files: (data.files || []).map(file => ({
         ...file,
-        url: file.url ? file.url.replace(API_CONFIG.STORAGE_URL, API_CONFIG.BASE_URL) : '',
+        url: normalizeFileUrl(file.url),
       })),
       total: data.count || 0
     };
   }
-  throw new Error(data.msg || '鑾峰彇涓嬭浇鎺掕澶辫触');
+  throw new Error(data.msg || '????????');
 };
 
 export const saveSharedFile = async (file, user) => {
@@ -81,14 +81,10 @@ export const saveSharedFile = async (file, user) => {
 
   const data = await response.json();
   if (data.code === 5) {
-    throw new Error('文件已存在');
+    throw new Error('?????');
   }
   if (data.code !== 0) {
-    throw new Error(data.msg || '杞瓨澶辫触');
+    throw new Error(data.msg || '????');
   }
   return data;
 };
-
-
-
-

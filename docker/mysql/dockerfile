@@ -1,8 +1,8 @@
 FROM docker.m.daocloud.io/library/mysql:8.0
 
 ENV MYSQL_ROOT_PASSWORD=123456
-ENV MYSQL_DATABASE=yuncunchu
-ENV MYSQL_USER=yuncunchu
+ENV MYSQL_DATABASE=cloudarchive
+ENV MYSQL_USER=cloudarchive
 ENV MYSQL_PASSWORD=123456
 
 COPY init.sql /docker-entrypoint-initdb.d/

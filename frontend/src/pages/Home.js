@@ -22,12 +22,19 @@ const StyledCard = styled(Card)`
   }
 `;
 
+const IMAGE_TYPES = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg'];
+
 const formatSize = (bytes) => {
   if (!bytes || bytes === 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+};
+
+const isImageType = (type) => {
+  if (!type) return false;
+  return IMAGE_TYPES.includes(type.toLowerCase());
 };
 
 const Home = () => {
@@ -43,15 +50,15 @@ const Home = () => {
   const [searching, setSearching] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [apiKeySaved, setApiKeySaved] = useState(false);
-  const [apiKeyLoaded, setApiKeyLoaded] = useState('');  // 璁板綍浠庡悗绔姞杞界殑 key
+  const [apiKeyLoaded, setApiKeyLoaded] = useState('');
   const [rebuilding, setRebuilding] = useState(false);
   const { user, logout } = useAuth();
+
   const fetchDashboardData = useCallback(async () => {
     try {
       const files = await fetchUserImages(user);
-
       const totalDownloads = files.reduce((sum, f) => sum + (f.pv || 0), 0);
-      const totalShares = files.filter(f => f.share_status === 1).length;
+      const totalShares = files.filter((f) => f.share_status === 1).length;
       const totalSize = files.reduce((sum, f) => sum + (f.size || 0), 0);
 
       setStats({
@@ -64,7 +71,7 @@ const Home = () => {
       const recent = files
         .sort((a, b) => new Date(b.create_time) - new Date(a.create_time))
         .slice(0, 5)
-        .map(f => ({
+        .map((f) => ({
           id: f.md5,
           md5: f.md5,
           file_name: f.file_name || f.name,
@@ -75,33 +82,36 @@ const Home = () => {
           url: f.url,
           share_status: f.share_status
         }));
+
       setRecentFiles(recent);
     } catch (error) {
-      console.error('鑾峰彇鏁版嵁澶辫触锛?', error);
+      console.error('Failed to load dashboard data', error);
       if (error.tokenExpired) {
-        message.error('鐧诲綍宸茶繃鏈燂紝璇烽噸鏂扮櫥褰?');
+        message.error('Login expired, please sign in again');
         logout();
         return;
       }
-      message.error('鏃犳硶鍔犺浇浠〃鐩樻暟鎹?');
+      message.error('Failed to load dashboard data');
     }
   }, [user, logout]);
 
   useEffect(() => {
     if (user && user.token) {
       fetchDashboardData();
-      fetchApiKey(user).then(key => {
-        if (key) {
-          setApiKeyInput(key);
-          setApiKeySaved(true);
-          setApiKeyLoaded(key);
-        }
-      }).catch(err => {
-        if (err.tokenExpired) {
-          message.error('登录已过期，请重新登录');
-          logout();
-        }
-      });
+      fetchApiKey(user)
+        .then((key) => {
+          if (key) {
+            setApiKeyInput(key);
+            setApiKeySaved(true);
+            setApiKeyLoaded(key);
+          }
+        })
+        .catch((err) => {
+          if (err.tokenExpired) {
+            message.error('Login expired, please sign in again');
+            logout();
+          }
+        });
     }
   }, [user, fetchDashboardData, logout]);
 
@@ -109,75 +119,79 @@ const Home = () => {
     try {
       await downloadFile(item, user);
     } catch (e) {
-      message.error('涓嬭浇澶辫触锛?' + e.message);
+      message.error(`Download failed: ${e.message || 'Unknown error'}`);
     }
   };
 
   const handleShare = async (item) => {
     try {
       await shareFile(item, user);
-      message.success('鍒嗕韩鎴愬姛锛?');
+      message.success('Shared');
       fetchDashboardData();
     } catch (error) {
-      message.error('鍒嗕韩澶辫触锛?');
+      message.error('Share failed');
     }
   };
 
   const handleCancelShare = async (item) => {
     try {
       await cancelShareFile(item, user);
-      message.success('鍙栨秷鍒嗕韩鎴愬姛锛?');
+      message.success('Share canceled');
       fetchDashboardData();
     } catch (error) {
-      message.error('鍙栨秷鍒嗕韩澶辫触锛?');
+      message.error('Cancel share failed');
     }
   };
 
   const handleLinkShare = async (item) => {
-    const inputCode = window.prompt('可选：输入提取码（留空自动生成）', '');
+    const inputCode = window.prompt('Optional: input extraction code (blank for auto generated)', '');
     if (inputCode === null) return;
+
     try {
       const customCode = (inputCode || '').trim();
       const data = await shareFile(item, user, { scope: 'link', code: customCode });
       const shareCode = data.share_code || customCode || '';
       const link = buildShareLink(data.share_id, shareCode);
-      try { await navigator.clipboard.writeText(link); } catch (_) {}
+      try {
+        await navigator.clipboard.writeText(link);
+      } catch (_) {}
+
       Modal.info({
-        title: '私链分享已创建',
-        content: `链接：${link}${shareCode ? `  提取码：${shareCode}` : ''}`
+        title: 'Private link created',
+        content: `Link: ${link}${shareCode ? `  Code: ${shareCode}` : ''}`
       });
     } catch (error) {
-      message.error('私链分享失败');
+      message.error('Private link share failed');
     }
   };
 
   const handleDelete = async (item) => {
     try {
       await deleteImage(item, user);
-      message.success('鍒犻櫎鎴愬姛锛?');
+      message.success('Deleted');
       fetchDashboardData();
     } catch (error) {
-      message.error('鍒犻櫎澶辫触锛?');
+      message.error('Delete failed');
     }
   };
 
   const handleSaveApiKey = async () => {
     if (!apiKeyInput.trim()) {
-      message.warning('璇疯緭鍏?API Key');
+      message.warning('Please input API key');
       return;
     }
     try {
       await saveApiKey(apiKeyInput.trim(), user);
       setApiKeySaved(true);
       setApiKeyLoaded(apiKeyInput.trim());
-      message.success('API Key 宸蹭繚瀛?');
+      message.success('API key saved');
     } catch (error) {
       if (error.tokenExpired) {
-        message.error('鐧诲綍宸茶繃鏈燂紝璇烽噸鏂扮櫥褰?');
+        message.error('Login expired, please sign in again');
         logout();
         return;
       }
-      message.error('淇濆瓨澶辫触锛?' + (error.message || '鏈煡閿欒'));
+      message.error(`Save failed: ${error.message || 'Unknown error'}`);
     }
   };
 
@@ -187,20 +201,20 @@ const Home = () => {
       setApiKeyInput('');
       setApiKeySaved(false);
       setApiKeyLoaded('');
-      message.info('API Key 宸叉竻闄?');
+      message.info('API key cleared');
     } catch (error) {
       if (error.tokenExpired) {
-        message.error('鐧诲綍宸茶繃鏈燂紝璇烽噸鏂扮櫥褰?');
+        message.error('Login expired, please sign in again');
         logout();
         return;
       }
-      message.error('娓呴櫎澶辫触锛?' + (error.message || '鏈煡閿欒'));
+      message.error(`Clear failed: ${error.message || 'Unknown error'}`);
     }
   };
 
   const handleAiSearch = async () => {
     if (!searchQuery.trim()) {
-      message.warning('璇疯緭鍏ユ悳绱㈠唴瀹?');
+      message.warning('Please input search query');
       return;
     }
     setSearching(true);
@@ -208,31 +222,28 @@ const Home = () => {
       const data = await aiSearch(searchQuery, user, apiKeyLoaded);
       setSearchResults(data.files || []);
       if (!data.files || data.files.length === 0) {
-        message.info('鏈壘鍒板尮閰嶇殑鏂囦欢');
+        message.info('No matched files');
       }
     } catch (error) {
       if (error.tokenExpired) {
-        message.error('鐧诲綍宸茶繃鏈燂紝璇烽噸鏂扮櫥褰?');
+        message.error('Login expired, please sign in again');
         logout();
         return;
       }
-      message.error('AI 鎼滅储澶辫触锛?' + (error.message || '鏈煡閿欒'));
+      message.error(`AI search failed: ${error.message || 'Unknown error'}`);
     } finally {
       setSearching(false);
     }
-  };
-
-  const isImageType = (type) => {
-    if (!type) return false;
-    return ['png','jpg','jpeg','gif','bmp','webp','svg'].includes(type.toLowerCase());
   };
 
   const handleRebuildDescriptions = async () => {
     setRebuilding(true);
     try {
       const files = await fetchUserImages(user);
+      const imageFiles = files.filter((f) => isImageType(f.type));
       let success = 0;
-      for (const f of files) {
+
+      for (const f of imageFiles) {
         try {
           await describeFileByMd5(f.md5, f.file_name || f.name, f.type, user, apiKeyLoaded);
           success++;
@@ -240,15 +251,16 @@ const Home = () => {
           console.warn('describe failed for', f.md5, e);
         }
       }
+
       await rebuildIndex(user);
-      message.success(`AI 描述重建完成：${success}/${files.length} 个文件`);
+      message.success(`AI descriptions rebuilt: ${success}/${imageFiles.length}`);
     } catch (error) {
       if (error.tokenExpired) {
-        message.error('鐧诲綍宸茶繃鏈燂紝璇烽噸鏂扮櫥褰?');
+        message.error('Login expired, please sign in again');
         logout();
         return;
       }
-      message.error('閲嶅缓澶辫触锛?' + (error.message || '鏈煡閿欒'));
+      message.error(`Rebuild failed: ${error.message || 'Unknown error'}`);
     } finally {
       setRebuilding(false);
     }
@@ -256,30 +268,37 @@ const Home = () => {
 
   return (
     <div>
-      <StyledCard title="AI 鏅鸿兘鎼滅储" style={{ marginBottom: 24 }}>
+      <StyledCard title="AI Search" style={{ marginBottom: 24 }}>
         <div style={{ marginBottom: 16 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <Input.Password
-              placeholder="请输入 API Key（sk-...）"
+              placeholder="Input API key (sk-...)"
               value={apiKeyInput}
-              onChange={(e) => { setApiKeyInput(e.target.value); setApiKeySaved(false); }}
+              onChange={(e) => {
+                setApiKeyInput(e.target.value);
+                setApiKeySaved(false);
+              }}
               style={{ flex: 1 }}
               visibilityToggle
             />
             <Button type="primary" onClick={handleSaveApiKey} disabled={apiKeySaved && apiKeyInput === apiKeyLoaded}>
-              {apiKeySaved ? '已保存' : '保存'}
+              {apiKeySaved ? 'Saved' : 'Save'}
             </Button>
-            {apiKeySaved && (
-              <Button onClick={handleClearApiKey}>娓呴櫎</Button>
-            )}
+            {apiKeySaved && <Button onClick={handleClearApiKey}>Clear</Button>}
           </div>
           <div style={{ color: '#888', fontSize: 12, marginTop: 4 }}>
-            API Key 浠呬繚瀛樺湪娴忚鍣ㄦ湰鍦帮紝涓嶄細涓婁紶鍒版湇鍔″櫒瀛樺偍銆傜敤浜庤皟鐢ㄩ樋閲岀櫨鐐?AI 鏈嶅姟鐢熸垚鏂囦欢鎻忚堪鍜岃涔夋悳绱€?          </div>
+            API key is used for generating AI descriptions and semantic retrieval for your files.
+          </div>
         </div>
+
         <div style={{ display: 'flex', gap: 8 }}>
           <Input.Search
-            placeholder="鎻忚堪浣犳兂鎵剧殑鏂囦欢锛屼緥濡傦細绾㈣壊娌欏彂涓婄殑鐚€佷笂鍛ㄧ殑鎶ュ憡..."
-            enterButton={<><SearchOutlined /> 鎼滅储</>}
+            placeholder="Describe the file you want to find..."
+            enterButton={
+              <>
+                <SearchOutlined /> Search
+              </>
+            }
             size="large"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -289,26 +308,48 @@ const Home = () => {
             disabled={!apiKeySaved}
             style={{ flex: 1 }}
           />
-          <Button
-            size="large"
-            onClick={handleRebuildDescriptions}
-            loading={rebuilding}
-            disabled={!apiKeySaved}
-          >
-            {rebuilding ? '鐢熸垚涓?..' : '閲嶅缓 AI 鎻忚堪'}
+          <Button size="large" onClick={handleRebuildDescriptions} loading={rebuilding} disabled={!apiKeySaved}>
+            {rebuilding ? 'Rebuilding...' : 'Rebuild AI Descriptions'}
           </Button>
         </div>
-        {searching && <div style={{ textAlign: 'center', marginTop: 16 }}><Spin tip="AI 鎼滅储涓?.." /></div>}
+
+        {searching && (
+          <div style={{ textAlign: 'center', marginTop: 16 }}>
+            <Spin tip="Searching..." />
+          </div>
+        )}
+
         {searchResults !== null && !searching && (
           <div style={{ marginTop: 16 }}>
             {searchResults.length === 0 ? (
-              <Empty description="鏈壘鍒板尮閰嶇殑鏂囦欢" />
+              <Empty description="No matched files" />
             ) : (
               <List
                 dataSource={searchResults}
-                renderItem={item => (
-                  <div className="search-item" key={item.md5} style={{ display: 'flex', alignItems: 'center', padding: '12px 0', borderBottom: '1px solid #f0f0f0' }}>
-                    <div style={{ width: 60, height: 60, marginRight: 16, borderRadius: 4, overflow: 'hidden', background: '#f5f5f5', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                renderItem={(item) => (
+                  <div
+                    className="search-item"
+                    key={item.md5}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      padding: '12px 0',
+                      borderBottom: '1px solid #f0f0f0'
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: 60,
+                        height: 60,
+                        marginRight: 16,
+                        borderRadius: 4,
+                        overflow: 'hidden',
+                        background: '#f5f5f5',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }}
+                    >
                       {isImageType(item.type) && item.url ? (
                         <img src={item.url} alt={item.filename} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'cover' }} />
                       ) : (
@@ -320,19 +361,21 @@ const Home = () => {
                       <div style={{ color: '#888', fontSize: 12, marginTop: 4 }}>{item.description}</div>
                     </div>
                     <Tag color={item.score >= 0.6 ? 'green' : item.score >= 0.4 ? 'blue' : 'orange'} style={{ marginLeft: 12 }}>
-                      鐩镐技搴?{(Math.max(0, item.score) * 100).toFixed(1)}%
+                      Match {(Math.max(0, item.score) * 100).toFixed(1)}%
                     </Tag>
                     <Button
-                        type="link"
-                        icon={<DownloadOutlined />}
-                        onClick={() => handleDownload({
+                      type="link"
+                      icon={<DownloadOutlined />}
+                      onClick={() =>
+                        handleDownload({
                           ...item,
                           file_name: item.filename || item.file_name,
                           name: item.filename || item.file_name
-                        })}
-                      >
-                        涓嬭浇
-                      </Button>
+                        })
+                      }
+                    >
+                      Download
+                    </Button>
                   </div>
                 )}
               />
@@ -344,77 +387,64 @@ const Home = () => {
       <Row gutter={24}>
         <Col xs={24} sm={12} md={6}>
           <StyledCard>
-            <Statistic
-              title="鎬绘枃浠舵暟"
-              value={stats.totalFiles}
-              prefix={<FileOutlined />}
-            />
+            <Statistic title="Total Files" value={stats.totalFiles} prefix={<FileOutlined />} />
           </StyledCard>
         </Col>
         <Col xs={24} sm={12} md={6}>
           <StyledCard>
-            <Statistic
-              title="总下载次数"
-              value={stats.totalDownloads}
-              prefix={<DownloadOutlined />}
-            />
+            <Statistic title="Total Downloads" value={stats.totalDownloads} prefix={<DownloadOutlined />} />
           </StyledCard>
         </Col>
         <Col xs={24} sm={12} md={6}>
           <StyledCard>
-            <Statistic
-              title="已分享文件"
-              value={stats.totalShares}
-              prefix={<ShareAltOutlined />}
-            />
+            <Statistic title="Shared Files" value={stats.totalShares} prefix={<ShareAltOutlined />} />
           </StyledCard>
         </Col>
         <Col xs={24} sm={12} md={6}>
           <StyledCard>
-            <Statistic
-              title="瀛樺偍绌洪棿浣跨敤"
-              value={stats.storageUsed}
-              prefix={<CloudUploadOutlined />}
-            />
+            <Statistic title="Storage Used" value={stats.storageUsed} prefix={<CloudUploadOutlined />} />
           </StyledCard>
         </Col>
       </Row>
 
-      <StyledCard title="最近上传">
+      <StyledCard title="Recent Uploads">
         <List
           itemLayout="horizontal"
           dataSource={recentFiles}
-          locale={{ emptyText: '鏆傛棤鏂囦欢' }}
-          renderItem={item => (
+          locale={{ emptyText: 'No files yet' }}
+          renderItem={(item) => (
             <List.Item
               actions={[
                 item.share_status === 1 ? (
                   <Button type="link" icon={<ShareAltOutlined />} onClick={() => handleCancelShare(item)} style={{ color: '#52c41a' }}>
-                    宸插垎浜?                  </Button>
+                    Cancel Share
+                  </Button>
                 ) : (
                   <Button type="link" icon={<ShareAltOutlined />} onClick={() => handleShare(item)}>
-                    鍒嗕韩
+                    Share
                   </Button>
                 ),
                 <Button type="link" icon={<LinkOutlined />} onClick={() => handleLinkShare(item)}>
-                  私链
+                  Private Link
                 </Button>,
                 <Button type="link" icon={<DownloadOutlined />} onClick={() => handleDownload(item)}>
-                  涓嬭浇
+                  Download
                 </Button>,
                 <Button type="link" danger icon={<DeleteOutlined />} onClick={() => handleDelete(item)}>
-                  鍒犻櫎
+                  Delete
                 </Button>
               ]}
             >
               <List.Item.Meta
                 avatar={
-                  ['png','jpg','jpeg','gif','bmp','webp','svg'].includes((item.type || '').toLowerCase()) && item.url
-                    ? <Avatar src={item.url} shape="square" />
-                    : <Avatar icon={<FileOutlined />} shape="square" />
+                  isImageType(item.type) && item.url ? (
+                    <Avatar src={item.url} shape="square" />
+                  ) : (
+                    <Avatar icon={<FileOutlined />} shape="square" />
+                  )
                 }
                 title={item.name}
-                description={`上传时间：${item.uploadTime || '-'} | 大小：${item.size}`}
+                description={`Upload: ${item.uploadTime || '-'} | Size: ${item.size}`}
               />
             </List.Item>
           )}
@@ -425,6 +455,3 @@ const Home = () => {
 };
 
 export default Home;
-
-
-

@@ -2,6 +2,7 @@
 #include "fcgi_stdio.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -24,6 +25,10 @@
 #define FILE_JSON_MAX_BODY (32 * 1024)
 #define FILE_CHUNK_MAX_BODY (20 * 1024 * 1024)
 #define CHUNK_TEMP_DIR "/tmp/chunks"
+#define CHUNK_SESSION_TTL_SEC 86400
+#define CHUNK_CLEANUP_INTERVAL_SEC 300
+#define UPLOAD_LOCK_TTL_SEC 1800
+#define UPLOAD_BUSY_MSG "upload in progress"
 
 static char mysql_user[128] = {0};
 static char mysql_pwd[128] = {0};
@@ -31,8 +36,7 @@ static char mysql_db[128] = {0};
 static char redis_ip[30] = {0};
 static char redis_port[10] = {0};
 static char fdfs_cli_conf[256] = {0};
-static char storage_ip[64] = {0};
-static char storage_port[16] = {0};
+static time_t g_last_chunk_cleanup_ts = 0;
 
 static void read_cfg(void)
 {
@@ -42,8 +46,6 @@ static void read_cfg(void)
     get_cfg_value(CFG_PATH, "redis", "ip", redis_ip);
     get_cfg_value(CFG_PATH, "redis", "port", redis_port);
     get_cfg_value(CFG_PATH, "dfs_path", "client", fdfs_cli_conf);
-    get_cfg_value(CFG_PATH, "storage_web_server", "ip", storage_ip);
-    get_cfg_value(CFG_PATH, "storage_web_server", "port", storage_port);
 }
 
 static int is_valid_md5(const char *md5)
@@ -53,6 +55,173 @@ static int is_valid_md5(const char *md5)
     for (i = 0; i < 32; ++i)
         if (!isxdigit((unsigned char)md5[i])) return 0;
     return 1;
+}
+
+static int ends_with(const char *str, const char *suffix)
+{
+    size_t slen = 0, tlen = 0;
+    if (!str || !suffix) return 0;
+    slen = strlen(str);
+    tlen = strlen(suffix);
+    if (slen < tlen) return 0;
+    return strcmp(str + slen - tlen, suffix) == 0;
+}
+
+static int remove_path_recursive(const char *path)
+{
+    struct stat st;
+    DIR *dir = NULL;
+    struct dirent *ent = NULL;
+    char child[1024] = {0};
+
+    if (!path || path[0] == '\0') return -1;
+    if (lstat(path, &st) != 0) return (errno == ENOENT) ? 0 : -1;
+
+    if (!S_ISDIR(st.st_mode))
+    {
+        if (unlink(path) != 0 && errno != ENOENT) return -1;
+        return 0;
+    }
+
+    dir = opendir(path);
+    if (!dir) return (errno == ENOENT) ? 0 : -1;
+
+    while ((ent = readdir(dir)) != NULL)
+    {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        if (snprintf(child, sizeof(child), "%s/%s", path, ent->d_name) >= (int)sizeof(child))
+        {
+            closedir(dir);
+            return -1;
+        }
+        if (remove_path_recursive(child) != 0)
+        {
+            closedir(dir);
+            return -1;
+        }
+    }
+    closedir(dir);
+    if (rmdir(path) != 0 && errno != ENOENT) return -1;
+    return 0;
+}
+
+static int chunk_session_exists(redisContext *r, const char *md5)
+{
+    char key[128] = {0};
+    if (!r || !is_valid_md5(md5)) return 0;
+    if (snprintf(key, sizeof(key), "chunk:%s", md5) >= (int)sizeof(key)) return 0;
+    return rop_is_key_exist(r, key) == 1 ? 1 : 0;
+}
+
+static int build_upload_lock_key(const char *md5, char *key, size_t key_size)
+{
+    if (!key || key_size == 0 || !is_valid_md5(md5)) return -1;
+    if (snprintf(key, key_size, "upload_lock:%s", md5) >= (int)key_size) return -1;
+    return 0;
+}
+
+static int refresh_upload_lock(redisContext *r, const char *md5, const char *user)
+{
+    char key[128] = {0};
+    redisReply *reply = NULL;
+    int ok = 0;
+
+    if (!r || !user || user[0] == '\0') return -1;
+    if (build_upload_lock_key(md5, key, sizeof(key)) != 0) return -1;
+
+    reply = redisCommand(r, "GET %s", key);
+    if (!reply) return -1;
+    if (reply->type != REDIS_REPLY_STRING || !reply->str || strcmp(reply->str, user) != 0)
+    {
+        freeReplyObject(reply);
+        return 0;
+    }
+    freeReplyObject(reply);
+
+    reply = redisCommand(r, "EXPIRE %s %d", key, UPLOAD_LOCK_TTL_SEC);
+    if (!reply) return -1;
+    ok = (reply->type == REDIS_REPLY_INTEGER && reply->integer == 1) ? 1 : 0;
+    freeReplyObject(reply);
+    return ok;
+}
+
+static int ensure_upload_lock(redisContext *r, const char *md5, const char *user)
+{
+    char key[128] = {0};
+    redisReply *reply = NULL;
+    int rc = 0;
+
+    if (!r || !user || user[0] == '\0') return -1;
+    if (build_upload_lock_key(md5, key, sizeof(key)) != 0) return -1;
+
+    reply = redisCommand(r, "SET %s %s NX EX %d", key, user, UPLOAD_LOCK_TTL_SEC);
+    if (!reply) return -1;
+    if (reply->type == REDIS_REPLY_STATUS && reply->str && strcasecmp(reply->str, "OK") == 0)
+    {
+        freeReplyObject(reply);
+        return 1;
+    }
+    freeReplyObject(reply);
+
+    rc = refresh_upload_lock(r, md5, user);
+    if (rc == 1) return 1;
+    if (rc == 0) return 0;
+    return -1;
+}
+
+static void release_upload_lock(redisContext *r, const char *md5, const char *user)
+{
+    char key[128] = {0};
+    redisReply *reply = NULL;
+
+    if (!r || !user || user[0] == '\0') return;
+    if (build_upload_lock_key(md5, key, sizeof(key)) != 0) return;
+
+    reply = redisCommand(r,
+                         "EVAL \"if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end\" 1 %s %s",
+                         key, user);
+    if (reply) freeReplyObject(reply);
+}
+
+static void cleanup_stale_chunk_temp(void)
+{
+    time_t now = time(NULL);
+    DIR *dir = NULL;
+    struct dirent *ent = NULL;
+    redisContext *r = NULL;
+
+    if (now <= 0) return;
+    if (g_last_chunk_cleanup_ts != 0 && (now - g_last_chunk_cleanup_ts) < CHUNK_CLEANUP_INTERVAL_SEC) return;
+    g_last_chunk_cleanup_ts = now;
+
+    dir = opendir(CHUNK_TEMP_DIR);
+    if (!dir) return;
+    r = rop_connectdb_nopwd(redis_ip, redis_port);
+
+    while ((ent = readdir(dir)) != NULL)
+    {
+        struct stat st;
+        char path[1024] = {0};
+
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        if (snprintf(path, sizeof(path), "%s/%s", CHUNK_TEMP_DIR, ent->d_name) >= (int)sizeof(path)) continue;
+        if (lstat(path, &st) != 0) continue;
+        if (difftime(now, st.st_mtime) < CHUNK_SESSION_TTL_SEC) continue;
+
+        if (S_ISDIR(st.st_mode))
+        {
+            if (!is_valid_md5(ent->d_name)) continue;
+            if (chunk_session_exists(r, ent->d_name)) continue;
+            remove_path_recursive(path);
+            continue;
+        }
+
+        if (S_ISREG(st.st_mode) && ends_with(ent->d_name, ".merge"))
+            unlink(path);
+    }
+
+    if (r) rop_disconnect(r);
+    closedir(dir);
 }
 
 static int is_safe_filename(const char *name)
@@ -249,7 +418,14 @@ static int save_uploaded_fileinfo(const char *user, const char *filename, const 
     mysql_query(conn, "set names utf8mb4");
     mysql_autocommit(conn, 0);
 
-    snprintf(url, sizeof(url), "http://%s:%s/%s", storage_ip, storage_port, fileid);
+    if (fileid[0] == '/')
+    {
+        snprintf(url, sizeof(url), "%s", fileid);
+    }
+    else
+    {
+        snprintf(url, sizeof(url), "/%s", fileid);
+    }
     get_file_suffix(filename, suffix);
 
     esc(conn, user, eu, sizeof(eu));
@@ -500,6 +676,7 @@ static void handle_chunk_init(const unsigned char *body)
     cJSON *sz = NULL, *cc = NULL;
     long size = 0;
     int chunk_count = 0;
+    int lock_rc = 0;
     redisContext *r = NULL;
     char key[512] = {0}, old_user[USER_NAME_LEN] = {0}, uploaded[2048] = {0}, sbuf[64] = {0}, cbuf[32] = {0}, dir[512] = {0};
 
@@ -515,19 +692,36 @@ static void handle_chunk_init(const unsigned char *body)
     mkdir(CHUNK_TEMP_DIR, 0755);
     r = rop_connectdb_nopwd(redis_ip, redis_port);
     if (!r) { cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "redis connect fail"); return; }
+    lock_rc = ensure_upload_lock(r, md5, user);
+    if (lock_rc == 0) { rop_disconnect(r); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, UPLOAD_BUSY_MSG); return; }
+    if (lock_rc < 0) { rop_disconnect(r); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "redis lock fail"); return; }
 
     snprintf(key, sizeof(key), "chunk:%s", md5);
     if (rop_is_key_exist(r, key) == 1)
     {
+        redisReply *reply = NULL;
         rop_hash_get(r, key, "user", old_user);
         rop_hash_get(r, key, "uploaded", uploaded);
-        if (old_user[0] && strcmp(old_user, user) != 0) { rop_disconnect(r); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "chunk owner mismatch"); return; }
-        cJSON *resp = cJSON_CreateObject();
-        cJSON_AddNumberToObject(resp, "code", HTTP_RESP_OK);
-        cJSON_AddNumberToObject(resp, "chunkCount", chunk_count);
-        cJSON_AddStringToObject(resp, "uploaded", uploaded);
-        cJSON_AddStringToObject(resp, "uploadedChunks", uploaded);
-        write_json(resp); cJSON_Delete(resp); rop_disconnect(r); cJSON_Delete(root); return;
+        if (old_user[0] && strcmp(old_user, user) != 0)
+        {
+            rop_del_key(r, key);
+            snprintf(dir, sizeof(dir), "%s/%s", CHUNK_TEMP_DIR, md5);
+            remove_path_recursive(dir);
+            uploaded[0] = '\0';
+        }
+        else
+        {
+            int saved_chunk_count = 0;
+            reply = redisCommand(r, "EXPIRE %s %d", key, CHUNK_SESSION_TTL_SEC); if (reply) freeReplyObject(reply);
+            if (rop_hash_get(r, key, "chunk_count", cbuf) == 0) saved_chunk_count = atoi(cbuf);
+            if (saved_chunk_count > 0) chunk_count = saved_chunk_count;
+            cJSON *resp = cJSON_CreateObject();
+            cJSON_AddNumberToObject(resp, "code", HTTP_RESP_OK);
+            cJSON_AddNumberToObject(resp, "chunkCount", chunk_count);
+            cJSON_AddStringToObject(resp, "uploaded", uploaded);
+            cJSON_AddStringToObject(resp, "uploadedChunks", uploaded);
+            write_json(resp); cJSON_Delete(resp); rop_disconnect(r); cJSON_Delete(root); return;
+        }
     }
 
     snprintf(sbuf, sizeof(sbuf), "%ld", size);
@@ -537,7 +731,7 @@ static void handle_chunk_init(const unsigned char *body)
     rop_hash_set(r, key, "filesize", sbuf);
     rop_hash_set(r, key, "chunk_count", cbuf);
     rop_hash_set(r, key, "uploaded", "");
-    redisReply *reply = redisCommand(r, "EXPIRE %s 86400", key); if (reply) freeReplyObject(reply);
+    redisReply *reply = redisCommand(r, "EXPIRE %s %d", key, CHUNK_SESSION_TTL_SEC); if (reply) freeReplyObject(reply);
 
     snprintf(dir, sizeof(dir), "%s/%s", CHUNK_TEMP_DIR, md5); mkdir(dir, 0755);
 
@@ -579,6 +773,7 @@ static void handle_chunk_upload(
     const char *upload_user, const char *upload_token)
 {
     int idx = 0;
+    int lock_rc = 0;
     redisContext *r = NULL;
     char key[512] = {0}, cbuf[32] = {0}, owner[USER_NAME_LEN] = {0};
     int chunk_count = 0;
@@ -597,10 +792,13 @@ static void handle_chunk_upload(
 
     r = rop_connectdb_nopwd(redis_ip, redis_port);
     if (!r) { write_code(HTTP_RESP_FAIL, "redis connect fail"); return; }
+    lock_rc = ensure_upload_lock(r, md5, upload_user);
+    if (lock_rc == 0) { rop_disconnect(r); write_code(HTTP_RESP_FAIL, UPLOAD_BUSY_MSG); return; }
+    if (lock_rc < 0) { rop_disconnect(r); write_code(HTTP_RESP_FAIL, "redis lock fail"); return; }
     snprintf(key, sizeof(key), "chunk:%s", md5);
     if (rop_is_key_exist(r, key) != 1 || rop_hash_get(r, key, "chunk_count", cbuf) != 0 || rop_hash_get(r, key, "user", owner) != 0)
     { rop_disconnect(r); write_code(HTTP_RESP_FAIL, "chunk session missing"); return; }
-    if (strcmp(owner, upload_user) != 0) { rop_disconnect(r); write_code(HTTP_RESP_FAIL, "chunk owner mismatch"); return; }
+    if (strcmp(owner, upload_user) != 0) { rop_disconnect(r); write_code(HTTP_RESP_FAIL, UPLOAD_BUSY_MSG); return; }
     chunk_count = atoi(cbuf);
     if (idx >= chunk_count) { rop_disconnect(r); write_code(HTTP_RESP_FAIL, "index out of range"); return; }
 
@@ -639,6 +837,7 @@ static void handle_chunk_upload(
         }
         rop_hash_set(r, key, "uploaded", nup);
     }
+    redisReply *reply = redisCommand(r, "EXPIRE %s %d", key, CHUNK_SESSION_TTL_SEC); if (reply) freeReplyObject(reply);
 
     rop_disconnect(r);
     write_code(HTTP_RESP_OK, "ok");
@@ -648,6 +847,7 @@ static void handle_chunk_merge(const unsigned char *body)
 {
     cJSON *root = cJSON_Parse((const char *)body);
     char user[USER_NAME_LEN] = {0}, token[TOKEN_LEN] = {0}, md5[MD5_LEN] = {0}, filename[FILE_NAME_LEN] = {0};
+    int lock_rc = 0;
     redisContext *r = NULL;
     char key[512] = {0}, owner[USER_NAME_LEN] = {0}, sbuf[64] = {0}, cbuf[32] = {0};
     long fsize = 0;
@@ -663,6 +863,9 @@ static void handle_chunk_merge(const unsigned char *body)
 
     r = rop_connectdb_nopwd(redis_ip, redis_port);
     if (!r) { cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "redis connect fail"); return; }
+    lock_rc = ensure_upload_lock(r, md5, user);
+    if (lock_rc == 0) { rop_disconnect(r); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, UPLOAD_BUSY_MSG); return; }
+    if (lock_rc < 0) { rop_disconnect(r); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "redis lock fail"); return; }
     snprintf(key, sizeof(key), "chunk:%s", md5);
     if (rop_hash_get(r, key, "user", owner) != 0 || rop_hash_get(r, key, "filesize", sbuf) != 0 || rop_hash_get(r, key, "chunk_count", cbuf) != 0 || strcmp(owner, user) != 0)
     { rop_disconnect(r); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "chunk session invalid"); return; }
@@ -683,6 +886,7 @@ static void handle_chunk_merge(const unsigned char *body)
     { rop_disconnect(r); cJSON_Delete(root); write_code(HTTP_RESP_FAIL, "db save fail"); return; }
 
     rop_del_key(r, key);
+    release_upload_lock(r, md5, user);
     rop_disconnect(r);
     snprintf(dir, sizeof(dir), "%s/%s", CHUNK_TEMP_DIR, md5); rmdir(dir);
 
@@ -775,8 +979,10 @@ static void handle_upload(const unsigned char *body, size_t body_len,
     char safe_name[FILE_NAME_LEN] = {0};
     char tmp_file[512] = {0};
     int fd = -1;
+    int lock_rc = 0;
     size_t written = 0;
     long fsize = (long)body_len;
+    redisContext *r = NULL;
 
     if (!upload_user || !upload_token || upload_user[0] == '\0' || upload_token[0] == '\0')
     { write_code(HTTP_RESP_TOKEN_ERR, "token required"); return; }
@@ -791,13 +997,19 @@ static void handle_upload(const unsigned char *body, size_t body_len,
     if (!is_safe_filename(filename))
     { write_code(HTTP_RESP_FAIL, "invalid filename"); return; }
 
+    r = rop_connectdb_nopwd(redis_ip, redis_port);
+    if (!r) { write_code(HTTP_RESP_FAIL, "redis connect fail"); return; }
+    lock_rc = ensure_upload_lock(r, md5, upload_user);
+    if (lock_rc == 0) { rop_disconnect(r); write_code(HTTP_RESP_FAIL, UPLOAD_BUSY_MSG); return; }
+    if (lock_rc < 0) { rop_disconnect(r); write_code(HTTP_RESP_FAIL, "redis lock fail"); return; }
+
     mkdir(CHUNK_TEMP_DIR, 0755);
     sanitize_path_component(upload_user, safe_user, sizeof(safe_user));
     sanitize_path_component(filename, safe_name, sizeof(safe_name));
     snprintf(tmp_file, sizeof(tmp_file), "%s/up_%s_%ld_%s", CHUNK_TEMP_DIR, safe_user, (long)time(NULL), safe_name);
 
     fd = open(tmp_file, O_CREAT | O_WRONLY | O_TRUNC, 0644);
-    if (fd < 0) { write_code(HTTP_RESP_FAIL, "open temp fail"); return; }
+    if (fd < 0) { release_upload_lock(r, md5, upload_user); rop_disconnect(r); write_code(HTTP_RESP_FAIL, "open temp fail"); return; }
     while (written < body_len)
     {
         ssize_t n = write(fd, body + written, body_len - written);
@@ -808,6 +1020,8 @@ static void handle_upload(const unsigned char *body, size_t body_len,
     if (written != body_len)
     {
         unlink(tmp_file);
+        release_upload_lock(r, md5, upload_user);
+        rop_disconnect(r);
         write_code(HTTP_RESP_FAIL, "write temp fail");
         return;
     }
@@ -815,6 +1029,8 @@ static void handle_upload(const unsigned char *body, size_t body_len,
     if (fdfs_upload_file_lb(tmp_file, fdfs_cli_conf, fileid) != 0)
     {
         unlink(tmp_file);
+        release_upload_lock(r, md5, upload_user);
+        rop_disconnect(r);
         write_code(HTTP_RESP_FAIL, "storage upload fail");
         return;
     }
@@ -822,10 +1038,14 @@ static void handle_upload(const unsigned char *body, size_t body_len,
 
     if (save_uploaded_fileinfo(upload_user, filename, md5, fsize, fileid) != 0)
     {
+        release_upload_lock(r, md5, upload_user);
+        rop_disconnect(r);
         write_code(HTTP_RESP_FAIL, "db save fail");
         return;
     }
 
+    release_upload_lock(r, md5, upload_user);
+    rop_disconnect(r);
     write_code(HTTP_RESP_OK, "ok");
 }
 
@@ -968,6 +1188,8 @@ int main(void)
         unsigned char *body = NULL;
         size_t body_len = 0;
         size_t max_body = FILE_JSON_MAX_BODY;
+
+        cleanup_stale_chunk_temp();
 
         if (query)
         {

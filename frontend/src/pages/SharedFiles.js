@@ -79,8 +79,8 @@ const SharedFiles = () => {
       setImageFiles(images);
       setOtherFiles(others);
     } catch (error) {
-      console.error('鑾峰彇鍏变韩鏂囦欢澶辫触锛?', error);
-      message.error('鑾峰彇鍏变韩鏂囦欢鍒楄〃澶辫触');
+      console.error('获取共享文件失败:', error);
+      message.error('获取共享文件列表失败');
     }
   };
 
@@ -92,23 +92,23 @@ const SharedFiles = () => {
     try {
       await downloadFile(file, user);
     } catch (e) {
-      message.error('涓嬭浇澶辫触锛?' + e.message);
+      message.error('下载失败：' + e.message);
     }
   };
 
   const handleSave = async (file) => {
     if (!user || !user.token) {
-      message.warning('璇峰厛鐧诲綍');
+      message.warning('请先登录');
       return;
     }
     try {
       await saveSharedFile(file, user);
-      message.success('杞瓨鎴愬姛锛?');
+      message.success('转存成功');
     } catch (error) {
       if (error.message === '文件已存在') {
-        message.warning('鏂囦欢宸插瓨鍦ㄤ簬鎮ㄧ殑鏂囦欢鍒楄〃涓?');
+        message.warning('文件已存在于您的文件列表中');
       } else {
-        message.error('杞瓨澶辫触锛?');
+        message.error('转存失败');
       }
     }
   };
@@ -138,41 +138,41 @@ const SharedFiles = () => {
       width: 120,
     },
     {
-      title: '绫诲瀷',
+      title: '类型',
       dataIndex: 'type',
       key: 'type',
       width: 80,
       render: (t) => (t || '').toUpperCase(),
     },
     {
-      title: '澶у皬',
+      title: '大小',
       dataIndex: 'size',
       key: 'size',
       width: 100,
       render: (size) => formatSize(size),
     },
     {
-      title: '涓嬭浇娆℃暟',
+      title: '下载次数',
       dataIndex: 'pv',
       key: 'pv',
       width: 90,
     },
     {
-      title: '鍒嗕韩鏃堕棿',
+      title: '分享时间',
       dataIndex: 'create_time',
       key: 'create_time',
       width: 180,
     },
     {
-      title: '鎿嶄綔',
+      title: '操作',
       key: 'action',
       width: 120,
       render: (_, record) => (
         <Space>
-          <Tooltip title="杞瓨">
+          <Tooltip title="转存">
             <Button type="text" icon={<SaveOutlined />} onClick={() => handleSave(record)} />
           </Tooltip>
-          <Tooltip title="涓嬭浇">
+          <Tooltip title="下载">
             <Button type="text" icon={<DownloadOutlined />} onClick={() => handleDownload(record)} />
           </Tooltip>
         </Space>
@@ -183,20 +183,20 @@ const SharedFiles = () => {
   return (
     <div>
       {imageFiles.length > 0 && (
-        <StyledCard title="鍏变韩鍥剧墖">
+        <StyledCard title="共享图片">
           <ImagePreviewGrid gutter={[16, 16]}>
             {imageFiles.map(image => (
               <Col xs={24} sm={12} md={8} lg={6} key={image.md5 + image.file_name}>
                 <ImageCard
                   cover={<img alt={image.name} src={image.url} onClick={() => handlePreview(image)} style={{ cursor: 'pointer' }} />}
                   actions={[
-                    <Tooltip title="杞瓨">
+                    <Tooltip title="转存" key="save">
                       <SaveOutlined onClick={() => handleSave(image)} />
                     </Tooltip>,
-                    <Tooltip title="涓嬭浇">
+                    <Tooltip title="下载" key="download">
                       <DownloadOutlined onClick={() => handleDownload(image)} />
                     </Tooltip>,
-                    <Tooltip title="棰勮">
+                    <Tooltip title="预览" key="preview">
                       <EyeOutlined onClick={() => handlePreview(image)} />
                     </Tooltip>,
                   ]}
@@ -213,13 +213,13 @@ const SharedFiles = () => {
       )}
 
       {otherFiles.length > 0 && (
-        <StyledCard title="鍏变韩鏂囦欢">
+        <StyledCard title="共享文件">
           <Table
             columns={columns}
             dataSource={otherFiles}
             rowKey={(record) => record.md5 + record.file_name}
             pagination={{ pageSize: 10 }}
-            locale={{ emptyText: '鏆傛棤鍏变韩鏂囦欢' }}
+            locale={{ emptyText: '暂无共享文件' }}
           />
         </StyledCard>
       )}
@@ -227,7 +227,7 @@ const SharedFiles = () => {
       {imageFiles.length === 0 && otherFiles.length === 0 && (
         <StyledCard>
           <div style={{ textAlign: 'center', padding: '40px 0', color: '#999' }}>
-            鏆傛棤鍏变韩鏂囦欢
+            暂无共享文件
           </div>
         </StyledCard>
       )}
@@ -245,6 +245,3 @@ const SharedFiles = () => {
 };
 
 export default SharedFiles;
-
-
-

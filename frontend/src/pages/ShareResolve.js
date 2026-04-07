@@ -3,7 +3,7 @@ import { Alert, Button, Card, Descriptions, Input, Space, Tag, message } from 'a
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { resolveShare, saveSharedFile } from '../services/share';
 import { downloadFile } from '../services/images';
-import { API_CONFIG } from '../config';
+import { normalizeFileUrl } from '../config';
 import { useAuth } from '../contexts/AuthContext';
 
 const ShareResolve = () => {
@@ -22,7 +22,7 @@ const ShareResolve = () => {
       ...file,
       user: file.owner || file.user,
       name: file.file_name || file.name,
-      url: file.url ? file.url.replace(API_CONFIG.STORAGE_URL, API_CONFIG.BASE_URL) : ''
+      url: normalizeFileUrl(file.url),
     };
   }, [file]);
 

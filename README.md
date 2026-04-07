@@ -1,4 +1,4 @@
-# CloudArchive (云档引擎)
+# CloudArchive (云存储系统)
 
 CloudArchive is a file storage platform built with `Nginx + FastCGI (C/C++) + FastDFS + MySQL + Redis + React`.
 It provides a single HTTPS API surface and a web client for file management, sharing, and AI search.
@@ -51,18 +51,18 @@ It provides a single HTTPS API surface and a web client for file management, sha
 
 ```text
 .
-├─ common/                  # shared C/C++ modules
-├─ conf/                    # configuration files
-├─ include/                 # headers
-├─ src_cgi/                 # FastCGI source code
-├─ frontend/                # React web client
-├─ docker/
-│  ├─ docker-compose.yaml
-│  ├─ fastcgi_app/
-│  ├─ nginx_fastdfs/
-│  └─ mysql/
-├─ deps/                    # offline dependency archives
-└─ Makefile
+|- common/                  # shared C/C++ modules
+|- conf/                    # configuration files
+|- include/                 # headers
+|- src_cgi/                 # FastCGI source code
+|- frontend/                # React web client
+|- docker/
+|  |- docker-compose.yaml
+|  |- fastcgi_app/
+|  |- nginx_fastdfs/
+|  `- mysql/
+|- deps/                    # offline dependency archives
+`- Makefile
 ```
 
 ## Quick Start

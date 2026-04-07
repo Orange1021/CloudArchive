@@ -1,5 +1,9 @@
-import { API_CONFIG } from '../config';
+import { API_CONFIG, normalizeFileUrl } from '../config';
 import SparkMD5 from 'spark-md5';
+
+const UPLOAD_IN_PROGRESS_MSG = 'upload in progress';
+const UPLOAD_WAIT_POLL_MS = 2000;
+const UPLOAD_WAIT_MAX_TRIES = 300;
 
 export const fetchUserImages = async (user, order = 'normal') => {
   const response = await fetch(`${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.FILE}?cmd=list&order=${encodeURIComponent(order)}`, {
@@ -18,16 +22,16 @@ export const fetchUserImages = async (user, order = 'normal') => {
     return (data.files || []).map(file => ({
       ...file,
       name: file.file_name || file.filename,
-      url: file.url ? file.url.replace(API_CONFIG.STORAGE_URL, API_CONFIG.BASE_URL) : '',
+      url: normalizeFileUrl(file.url),
       pv: file.pv || 0,
     }));
   }
   if (data.code === 4 || data.code === 1) {
-    const err = new Error('token楠岃瘉澶辫触');
+    const err = new Error('token expired');
     err.tokenExpired = true;
     throw err;
   }
-  throw new Error(data.msg || '鑾峰彇鏂囦欢鍒楄〃澶辫触');
+  throw new Error(data.msg || '????????');
 };
 
 const calculateMD5 = (file) => {
@@ -57,6 +61,36 @@ const calculateMD5 = (file) => {
 
     loadNext();
   });
+};
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+const isUploadInProgress = (resp) => {
+  const msg = (resp && resp.msg ? String(resp.msg) : '').toLowerCase();
+  return msg.includes(UPLOAD_IN_PROGRESS_MSG);
+};
+
+const waitForUploadReady = async (file, user, md5, onProgress) => {
+  for (let i = 0; i < UPLOAD_WAIT_MAX_TRIES; i++) {
+    const fastPass = await tryMd5FastPass(file, user, md5);
+    if (fastPass.hit) {
+      if (onProgress) onProgress(100);
+      return { ...fastPass.data, fastPass: true, waited: true };
+    }
+    if (onProgress) onProgress(95);
+    await sleep(UPLOAD_WAIT_POLL_MS);
+  }
+
+  throw new Error('upload in progress, please retry');
+};
+
+const getChunkUploadConcurrency = () => {
+  const raw = Number(API_CONFIG.CHUNK_UPLOAD_CONCURRENCY || 3);
+  if (!Number.isFinite(raw)) return 3;
+  const normalized = Math.floor(raw);
+  if (normalized < 1) return 1;
+  if (normalized > 8) return 8;
+  return normalized;
 };
 
 export const uploadImage = async (file, user, onProgress) => {
@@ -122,6 +156,9 @@ const uploadDirect = async (file, user, md5, onProgress) => {
     err.tokenExpired = true;
     throw err;
   }
+  if (isUploadInProgress(data)) {
+    return waitForUploadReady(file, user, md5, onProgress);
+  }
   if (data.code !== 0 && data.code !== 5) {
     throw new Error(data.msg || 'direct upload failed');
   }
@@ -151,8 +188,16 @@ export const uploadChunked = async (file, user, onProgress, presetMd5 = '') => {
   });
 
   const initData = await initRes.json();
+  if (initData.code === 4) {
+    const err = new Error('token expired');
+    err.tokenExpired = true;
+    throw err;
+  }
+  if (isUploadInProgress(initData)) {
+    return waitForUploadReady(file, user, md5, onProgress);
+  }
   if (initData.code !== 0) {
-    throw new Error(initData.msg || '鍒嗙墖鍒濆鍖栧け璐?');
+    throw new Error(initData.msg || '???????');
   }
 
   const uploadedSet = new Set();
@@ -165,30 +210,67 @@ export const uploadChunked = async (file, user, onProgress, presetMd5 = '') => {
   }
 
   let completed = uploadedSet.size;
+  const pendingIndexes = [];
   for (let i = 0; i < chunkCount; i++) {
-    if (uploadedSet.has(i)) continue;
+    if (!uploadedSet.has(i)) pendingIndexes.push(i);
+  }
 
-    const start = i * chunkSize;
-    const end = Math.min(start + chunkSize, file.size);
-    const chunk = file.slice(start, end);
+  if (onProgress) onProgress(Math.round((completed / chunkCount) * 90));
 
-    const uploadRes = await fetch(`${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.FILE}?cmd=chunk_upload&md5=${encodeURIComponent(md5)}&index=${i}&user=${encodeURIComponent(user.username)}&token=${encodeURIComponent(user.token)}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'Token': user.token,
-        'X-User': user.username
-      },
-      body: chunk
-    });
+  if (pendingIndexes.length > 0) {
+    const workerCount = Math.min(getChunkUploadConcurrency(), pendingIndexes.length);
+    let cursor = 0;
 
-    const uploadData = await uploadRes.json();
-    if (uploadData.code !== 0) {
-      throw new Error(uploadData.msg || `鍒嗙墖 ${i} 涓婁紶澶辫触`);
+    const runWorker = async () => {
+      while (true) {
+        const pos = cursor;
+        cursor += 1;
+        if (pos >= pendingIndexes.length) return;
+
+        const index = pendingIndexes[pos];
+        const start = index * chunkSize;
+        const end = Math.min(start + chunkSize, file.size);
+        const chunk = file.slice(start, end);
+
+        const uploadRes = await fetch(`${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.FILE}?cmd=chunk_upload&md5=${encodeURIComponent(md5)}&index=${index}&user=${encodeURIComponent(user.username)}&token=${encodeURIComponent(user.token)}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Token': user.token,
+            'X-User': user.username
+          },
+          body: chunk
+        });
+
+        const uploadData = await uploadRes.json();
+        if (uploadData.code === 4) {
+          const err = new Error('token expired');
+          err.tokenExpired = true;
+          throw err;
+        }
+        if (isUploadInProgress(uploadData)) {
+          const err = new Error(UPLOAD_IN_PROGRESS_MSG);
+          err.uploadInProgress = true;
+          throw err;
+        }
+        if (uploadData.code !== 0) {
+          throw new Error(uploadData.msg || `?? ${index} ????`);
+        }
+
+        completed++;
+        if (onProgress) onProgress(Math.round((completed / chunkCount) * 90));
+      }
+    };
+
+    try {
+      const workers = Array.from({ length: workerCount }, () => runWorker());
+      await Promise.all(workers);
+    } catch (err) {
+      if (err && err.uploadInProgress) {
+        return waitForUploadReady(file, user, md5, onProgress);
+      }
+      throw err;
     }
-
-    completed++;
-    if (onProgress) onProgress(Math.round((completed / chunkCount) * 90));
   }
 
   const mergeRes = await fetch(`${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.FILE}?cmd=chunk_merge`, {
@@ -203,8 +285,16 @@ export const uploadChunked = async (file, user, onProgress, presetMd5 = '') => {
   });
 
   const mergeData = await mergeRes.json();
+  if (mergeData.code === 4) {
+    const err = new Error('token expired');
+    err.tokenExpired = true;
+    throw err;
+  }
+  if (isUploadInProgress(mergeData)) {
+    return waitForUploadReady(file, user, md5, onProgress);
+  }
   if (mergeData.code !== 0) {
-    throw new Error(mergeData.msg || '鍒嗙墖鍚堝苟澶辫触');
+    throw new Error(mergeData.msg || '??????');
   }
 
   if (onProgress) onProgress(100);
@@ -224,12 +314,12 @@ export const downloadFile = async (image, user) => {
     })
   });
 
-  if (!response.ok) throw new Error('涓嬭浇澶辫触');
+  if (!response.ok) throw new Error('????');
 
   const contentType = response.headers.get('content-type');
   if (contentType && contentType.includes('application/json')) {
     const data = await response.json();
-    throw new Error(data.msg || '涓嬭浇澶辫触');
+    throw new Error(data.msg || '????');
   }
 
   const disposition = response.headers.get('content-disposition');
@@ -274,7 +364,7 @@ export const shareFile = async (image, user, options = {}) => {
 
   const data = await response.json();
   if (data.code !== 0) {
-    throw new Error(data.msg || '鍒嗕韩澶辫触');
+    throw new Error(data.msg || '????');
   }
   return data;
 };
@@ -298,7 +388,7 @@ export const cancelShareFile = async (image, user, options = {}) => {
 
   const data = await response.json();
   if (data.code !== 0) {
-    throw new Error(data.msg || '鍙栨秷鍒嗕韩澶辫触');
+    throw new Error(data.msg || '??????');
   }
   return data;
 };
@@ -318,10 +408,7 @@ export const deleteImage = async (image, user) => {
 
   const data = await response.json();
   if (data.code !== 0) {
-    throw new Error(data.msg || '鍒犻櫎澶辫触');
+    throw new Error(data.msg || '????');
   }
   return data;
 };
-
-
-

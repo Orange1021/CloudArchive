@@ -3,7 +3,6 @@ import { Table, Card, Tag, Button, message, Tooltip, Space } from 'antd';
 import { DownloadOutlined, SaveOutlined } from '@ant-design/icons';
 import styled from '@emotion/styled';
 import { useAuth } from '../contexts/AuthContext';
-// v2: use real backend API for download ranking
 import { fetchSharedFilesRanking, saveSharedFile } from '../services/share';
 import { downloadFile } from '../services/images';
 
@@ -39,42 +38,42 @@ const TopDownloads = () => {
       const result = await fetchSharedFilesRanking(0, 50);
       setTopFiles(result.files || []);
     } catch (error) {
-      console.error('鑾峰彇涓嬭浇姒滃け璐ワ細', error);
-      message.error('鑾峰彇涓嬭浇姒滃け璐ワ紒');
+      console.error('获取下载排行失败:', error);
+      message.error('获取下载排行失败');
     } finally {
       setLoading(false);
     }
   };
 
-const handleDownload = async (file) => {
+  const handleDownload = async (file) => {
     try {
       await downloadFile(file, user);
       fetchTopDownloads();
     } catch (e) {
-      message.error('涓嬭浇澶辫触锛?' + e.message);
+      message.error('下载失败：' + e.message);
     }
   };
 
   const handleSave = async (file) => {
     if (!user || !user.token) {
-      message.warning('璇峰厛鐧诲綍');
+      message.warning('请先登录');
       return;
     }
     try {
       await saveSharedFile(file, user);
-      message.success('杞瓨鎴愬姛锛?');
+      message.success('转存成功');
     } catch (error) {
       if (error.message === '文件已存在') {
-        message.warning('鏂囦欢宸插瓨鍦ㄤ簬鎮ㄧ殑鏂囦欢鍒楄〃涓?');
+        message.warning('文件已存在于您的文件列表中');
       } else {
-        message.error('杞瓨澶辫触锛?');
+        message.error('转存失败');
       }
     }
   };
 
   const columns = [
     {
-      title: '鎺掑悕',
+      title: '排名',
       dataIndex: 'rank',
       key: 'rank',
       width: 80,
@@ -90,20 +89,20 @@ const handleDownload = async (file) => {
       key: 'file_name',
     },
     {
-      title: '绫诲瀷',
+      title: '类型',
       dataIndex: 'type',
       key: 'type',
       width: 100,
       render: (type) => (
         <Tag color={
-          ['png','jpg','jpeg','gif','bmp','webp','svg'].includes((type || '').toLowerCase()) ? 'blue' : 'green'
+          ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg'].includes((type || '').toLowerCase()) ? 'blue' : 'green'
         }>
           {(type || '').toUpperCase()}
         </Tag>
       ),
     },
     {
-      title: '澶у皬',
+      title: '大小',
       dataIndex: 'size',
       key: 'size',
       width: 100,
@@ -116,7 +115,7 @@ const handleDownload = async (file) => {
       width: 120,
     },
     {
-      title: '涓嬭浇娆℃暟',
+      title: '下载次数',
       dataIndex: 'pv',
       key: 'pv',
       width: 120,
@@ -127,12 +126,12 @@ const handleDownload = async (file) => {
       defaultSortOrder: 'descend',
     },
     {
-      title: '鎿嶄綔',
+      title: '操作',
       key: 'action',
       width: 120,
       render: (_, record) => (
         <Space>
-          <Tooltip title="涓嬭浇">
+          <Tooltip title="下载">
             <Button
               type="text"
               icon={<DownloadOutlined />}
@@ -162,13 +161,10 @@ const handleDownload = async (file) => {
           pageSize: 10,
           showTotal: (total) => `共 ${total} 个文件`,
         }}
-        locale={{ emptyText: '鏆傛棤鍏变韩鏂囦欢鏁版嵁' }}
+        locale={{ emptyText: '暂无共享文件数据' }}
       />
     </StyledCard>
   );
 };
 
 export default TopDownloads;
-
-
-

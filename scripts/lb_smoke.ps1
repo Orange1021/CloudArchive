@@ -3,9 +3,9 @@ param(
     [int]$Count = 9,
     [string]$PwdMd5 = "e10adc3949ba59abbe56e057f20f883e",
     [string]$MysqlContainer = "tc_fcgi_mysql",
-    [string]$MysqlUser = "yuncunchu",
+    [string]$MysqlUser = "cloudarchive",
     [string]$MysqlPassword = "123456",
-    [string]$MysqlDb = "yuncunchu"
+    [string]$MysqlDb = "cloudarchive"
 )
 
 $ErrorActionPreference = "Stop"
@@ -88,11 +88,26 @@ for ($i = 1; $i -le $Count; $i++) {
     }
     Require-Ok $merge "chunk_merge($i)"
 
-    $sql = "select file_id from file_info where md5='$md5' limit 1;"
-    $fileId = & docker exec $MysqlContainer mysql "-u$MysqlUser" "-p$MysqlPassword" "-D$MysqlDb" "-N" "-e" $sql
-    $fileId = ($fileId | Out-String).Trim()
+    $sql = "select file_id, url from file_info where md5='$md5' limit 1;"
+    $dbRow = & docker exec $MysqlContainer mysql "-u$MysqlUser" "-p$MysqlPassword" "-D$MysqlDb" "-N" "-e" $sql
+    $dbRow = ($dbRow | Out-String).Trim()
+    if ([string]::IsNullOrEmpty($dbRow)) {
+        throw "mysql query failed: empty row for md5=$md5"
+    }
+    $parts = $dbRow -split "`t", 2
+    if ($parts.Count -lt 2) {
+        throw "mysql query failed: invalid row format for md5=$md5, row=$dbRow"
+    }
+    $fileId = $parts[0].Trim()
+    $url = $parts[1].Trim()
     if ([string]::IsNullOrEmpty($fileId)) {
         throw "mysql query failed: empty file_id for md5=$md5"
+    }
+    if ([string]::IsNullOrEmpty($url)) {
+        throw "mysql query failed: empty url for md5=$md5"
+    }
+    if ($url -notmatch '^/group[0-9]+/') {
+        throw "url format invalid (expect relative /group path): md5=$md5 url=$url"
     }
 
     $group = $fileId.Split('/')[0]
@@ -100,6 +115,7 @@ for ($i = 1; $i -le $Count; $i++) {
         idx = $i
         group = $group
         file_id = $fileId
+        url = $url
         md5 = $md5
     }
 }
@@ -111,7 +127,7 @@ $dist = $rows | Group-Object group | Sort-Object Name | ForEach-Object {
 "USER=$user"
 "TOKEN=$token"
 "DETAILS_BEGIN"
-$rows | ForEach-Object { "idx=$($_.idx) group=$($_.group) file_id=$($_.file_id) md5=$($_.md5)" }
+$rows | ForEach-Object { "idx=$($_.idx) group=$($_.group) file_id=$($_.file_id) url=$($_.url) md5=$($_.md5)" }
 "DETAILS_END"
 "DIST_BEGIN"
 $dist | ForEach-Object { "group=$($_.group) count=$($_.count)" }

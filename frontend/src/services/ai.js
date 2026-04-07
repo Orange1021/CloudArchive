@@ -1,4 +1,4 @@
-import { API_CONFIG } from '../config';
+import { API_CONFIG, normalizeFileUrl } from '../config';
 import SparkMD5 from 'spark-md5';
 
 const AI_ENDPOINT = `${API_CONFIG.BASE_URL}/api/ai`;
@@ -179,7 +179,13 @@ export const aiSearch = async (query, user, apiKey) => {
   if (data.code !== 0) {
     throw new Error(data.msg || '搜索失败');
   }
-  return data;
+  return {
+    ...data,
+    files: (data.files || []).map((file) => ({
+      ...file,
+      url: normalizeFileUrl(file.url),
+    })),
+  };
 };
 
 /**
